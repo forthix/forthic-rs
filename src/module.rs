@@ -25,10 +25,11 @@
 //! - Per-word error handlers with automatic retry logic
 
 use crate::errors::{CodeLocation, ForthicError};
-use crate::literals::ForthicValue;
+use crate::literals::{CompiledBlock, ForthicValue};
 use crate::policy::{
     CapabilitySet, ExecContext, LiftingMeta, StackEffect, WordMetadata, WordProperties,
 };
+use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -121,12 +122,32 @@ pub trait InterpreterContext {
         1
     }
 
-    /// Read a variable's value by name, searching the module stack top-down
-    /// (READ-ONLY — never creates). Used by INTERPOLATE/PRINT to render
-    /// variable holes; a miss renders as empty/null_text per each word's
-    /// contract. Defaults to None for simple contexts.
+    /// Read a variable's value by name from the active lexical scope stack
+    /// (READ-ONLY — never creates). Defaults to None for simple contexts.
     fn find_variable_value(&self, _name: &str) -> Option<ForthicValue> {
         None
+    }
+
+    /// Store a variable binding in the active lexical scope frame.
+    fn store_var(&mut self, _name: String, _value: ForthicValue) {}
+
+    /// Snapshot all currently visible lexical `.vars` bindings (outer -> inner
+    /// order so inner bindings shadow outer ones) for automatic lexical capture
+    /// by static `( ... )` blocks.
+    fn snapshot_lexical_vars(&self) -> IndexMap<String, ForthicValue> {
+        IndexMap::new()
+    }
+
+    /// Execute a statically compiled [`CompiledBlock`] inside a fresh child
+    /// lexical frame seeded with the block's captured variables.
+    fn execute_block(&mut self, _block: &CompiledBlock) -> Result<(), ForthicError> {
+        Err(ForthicError::InvalidOperation {
+            forthic: String::new(),
+            message: "This interpreter context does not support executing compiled blocks"
+                .to_string(),
+            location: None,
+            cause: None,
+        })
     }
 
     /// Import a registered module's exportable words into the app module
@@ -348,6 +369,56 @@ impl Word for PushValueWord {
 
     fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         context.stack_push(self.value.clone());
+        Ok(())
+    }
+}
+
+/// PushBlockWord - Word that captures the enclosing lexical `.vars` frame
+/// and pushes a statically compiled [`CompiledBlock`] onto the stack.
+#[derive(Clone)]
+pub struct PushBlockWord {
+    block: CompiledBlock,
+    location: Option<CodeLocation>,
+}
+
+impl PushBlockWord {
+    pub fn new(block: CompiledBlock) -> Self {
+        Self {
+            block,
+            location: None,
+        }
+    }
+
+    pub fn block(&self) -> &CompiledBlock {
+        &self.block
+    }
+}
+
+impl Word for PushBlockWord {
+    fn name(&self) -> &str {
+        "<block>"
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.block.capabilities()
+    }
+
+    fn properties(&self) -> WordProperties {
+        self.block.properties()
+    }
+
+    fn location(&self) -> Option<&CodeLocation> {
+        self.location.as_ref()
+    }
+
+    fn set_location(&mut self, location: CodeLocation) {
+        self.location = Some(location);
+    }
+
+    fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let captured = context.snapshot_lexical_vars();
+        let block = self.block.clone().with_captured_vars(captured);
+        context.stack_push(ForthicValue::Block(block));
         Ok(())
     }
 }
@@ -810,7 +881,6 @@ pub struct Module {
     name: String,
     words: Vec<Arc<dyn Word>>,
     exportable: Vec<String>,
-    variables: HashMap<String, Variable>,
     modules: HashMap<String, Module>,
     module_prefixes: HashMap<String, Vec<String>>,
     forthic_code: String,
@@ -823,7 +893,6 @@ impl Module {
             name,
             words: Vec::new(),
             exportable: Vec::new(),
-            variables: HashMap::new(),
             modules: HashMap::new(),
             module_prefixes: HashMap::new(),
             forthic_code: String::new(),
@@ -836,7 +905,6 @@ impl Module {
             name,
             words: Vec::new(),
             exportable: Vec::new(),
-            variables: HashMap::new(),
             modules: HashMap::new(),
             module_prefixes: HashMap::new(),
             forthic_code,
@@ -910,18 +978,12 @@ impl Module {
             .collect()
     }
 
-    /// Find a word by name (searches dictionary then variables)
+    /// Find a word by name in the module dictionary
     pub fn find_word(&self, name: &str) -> Option<Arc<dyn Word>> {
-        // First check dictionary words
-        if let Some(word) = self.find_dictionary_word(name) {
-            return Some(word);
-        }
-
-        // Then check variables
-        self.find_variable(name)
+        self.find_dictionary_word(name)
     }
 
-    /// Find a word in the word dictionary (not variables)
+    /// Find a word in the word dictionary
     pub fn find_dictionary_word(&self, word_name: &str) -> Option<Arc<dyn Word>> {
         // Search backwards to find most recently defined word
         self.words
@@ -929,36 +991,6 @@ impl Module {
             .rev()
             .find(|w| w.name() == word_name)
             .cloned()
-    }
-
-    /// Find a variable and return it as a PushValueWord
-    pub fn find_variable(&self, varname: &str) -> Option<Arc<dyn Word>> {
-        self.variables.get(varname).map(|var| {
-            Arc::new(PushValueWord::new(
-                varname.to_string(),
-                var.get_value().clone(),
-            )) as Arc<dyn Word>
-        })
-    }
-
-    // ---- Variable management ----
-
-    /// Add a variable to the module
-    pub fn add_variable(&mut self, name: String, value: ForthicValue) {
-        if !self.variables.contains_key(&name) {
-            self.variables
-                .insert(name.clone(), Variable::new(name, value));
-        }
-    }
-
-    /// Get a variable by name
-    pub fn get_variable(&self, name: &str) -> Option<&Variable> {
-        self.variables.get(name)
-    }
-
-    /// Get a mutable reference to a variable
-    pub fn get_variable_mut(&mut self, name: &str) -> Option<&mut Variable> {
-        self.variables.get_mut(name)
     }
 
     // ---- Module management ----
@@ -1005,17 +1037,12 @@ impl Module {
         );
     }
 
-    /// Duplicate the module (shallow copy of words, deep copy of variables)
+    /// Duplicate the module (shallow copy of words and imported modules)
     pub fn dup(&self) -> Self {
         let mut result = Module::new(self.name.clone());
 
         result.words = self.words.clone();
         result.exportable = self.exportable.clone();
-
-        // Deep copy variables
-        for (key, var) in &self.variables {
-            result.variables.insert(key.clone(), var.dup());
-        }
 
         // Shallow copy modules
         result.modules = self.modules.clone();
@@ -1192,22 +1219,6 @@ mod tests {
     }
 
     #[test]
-    fn test_module_variables() {
-        let mut module = Module::new("test".to_string());
-
-        module.add_variable("var1".to_string(), ForthicValue::Int(42));
-        assert!(module.get_variable("var1").is_some());
-        assert_eq!(
-            module.get_variable("var1").unwrap().get_value(),
-            &ForthicValue::Int(42)
-        );
-
-        // Variables can be found as words
-        let word = module.find_word("var1");
-        assert!(word.is_some());
-    }
-
-    #[test]
     fn test_module_import_unprefixed() {
         let mut module1 = Module::new("module1".to_string());
         let word = Arc::new(PushValueWord::new(
@@ -1279,7 +1290,6 @@ mod tests {
     #[test]
     fn test_module_dup() {
         let mut module = Module::new("test".to_string());
-        module.add_variable("var".to_string(), ForthicValue::Int(42));
 
         let word = Arc::new(PushValueWord::new(
             "WORD".to_string(),
@@ -1290,6 +1300,5 @@ mod tests {
         let dup = module.dup();
         assert_eq!(dup.get_name(), "test");
         assert!(dup.find_word("WORD").is_some());
-        assert!(dup.get_variable("var").is_some());
     }
 }

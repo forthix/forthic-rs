@@ -1,11 +1,13 @@
 use forthic::literals::ForthicValue;
 use forthic::module::{InterpreterContext, Module};
 use forthic::modules::standard::CoreModule;
+use indexmap::IndexMap;
 
 // Mock interpreter context for testing
 struct MockContext {
     stack: Vec<ForthicValue>,
     module: Module,
+    vars: IndexMap<String, ForthicValue>,
 }
 
 impl MockContext {
@@ -13,6 +15,7 @@ impl MockContext {
         Self {
             stack: Vec::new(),
             module: Module::new("test".to_string()),
+            vars: IndexMap::new(),
         }
     }
 }
@@ -25,9 +28,11 @@ impl InterpreterContext for MockContext {
     // @ is a read-only lookup via this hook (the trait default returns
     // None, which would make every fetch an UnknownVariable error)
     fn find_variable_value(&self, name: &str) -> Option<ForthicValue> {
-        self.module
-            .get_variable(name)
-            .map(|v| v.get_value().clone())
+        self.vars.get(name).cloned()
+    }
+
+    fn store_var(&mut self, name: String, value: ForthicValue) {
+        self.vars.insert(name, value);
     }
 
     fn stack_pop(&mut self) -> Result<ForthicValue, forthic::ForthicError> {
@@ -125,8 +130,8 @@ fn test_variables() {
     ]));
     word.execute(&mut ctx).unwrap();
 
-    assert!(ctx.module.get_variable("count").is_some());
-    assert!(ctx.module.get_variable("total").is_some());
+    assert!(ctx.vars.contains_key("count"));
+    assert!(ctx.vars.contains_key("total"));
 }
 
 #[test]
@@ -160,8 +165,7 @@ fn test_store_fetch() {
 
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(99)));
     // Verify variable was set
-    let var = ctx.module.get_variable("value").unwrap();
-    assert_eq!(var.get_value(), &ForthicValue::Int(99));
+    assert_eq!(ctx.vars.get("value"), Some(&ForthicValue::Int(99)));
 }
 
 #[test]

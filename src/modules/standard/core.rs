@@ -778,8 +778,6 @@ impl CoreModule {
         let val = context.stack_pop()?;
 
         if let ForthicValue::Array(varnames) = val {
-            let cur_module = context.cur_module_mut();
-
             for varname_val in varnames {
                 if let ForthicValue::String(varname) = varname_val {
                     // Validate variable name - no __ prefix allowed
@@ -791,7 +789,9 @@ impl CoreModule {
                             cause: None,
                         });
                     }
-                    cur_module.add_variable(varname, ForthicValue::Null);
+                    if context.find_variable_value(&varname).is_none() {
+                        context.store_var(varname, ForthicValue::Null);
+                    }
                 }
             }
         }
@@ -814,17 +814,7 @@ impl CoreModule {
                 });
             }
 
-            let cur_module = context.cur_module_mut();
-
-            // Get or create variable
-            if cur_module.get_variable(&varname).is_none() {
-                cur_module.add_variable(varname.clone(), ForthicValue::Null);
-            }
-
-            // Set value
-            if let Some(var) = cur_module.get_variable_mut(&varname) {
-                var.set_value(value);
-            }
+            context.store_var(varname, value);
         }
 
         Ok(())
@@ -883,17 +873,7 @@ impl CoreModule {
                 });
             }
 
-            let cur_module = context.cur_module_mut();
-
-            // Get or create variable
-            if cur_module.get_variable(&varname).is_none() {
-                cur_module.add_variable(varname.clone(), ForthicValue::Null);
-            }
-
-            // Set value
-            if let Some(var) = cur_module.get_variable_mut(&varname) {
-                var.set_value(value.clone());
-            }
+            context.store_var(varname, value.clone());
 
             // Push value back
             context.stack_push(value);

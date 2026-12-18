@@ -23,9 +23,9 @@ pub mod word_options;
 
 // Re-export commonly used types
 pub use errors::{CodeLocation, ForthicError};
-pub use interpreter::{Interpreter, Stack};
-pub use literals::ForthicValue;
-pub use module::{Module, Variable, Word};
+pub use interpreter::{parse_requires, CompiledProgram, Interpreter, Stack};
+pub use literals::{CompiledBlock, ForthicValue};
+pub use module::{Module, PushBlockWord, Variable, Word};
 pub use policy::{
     AllowAllPolicy, Capability, CapabilitySet, ExecContext, ExecLimits, LiftingMeta, NoopTraceSink,
     PolicyDecision, PolicyHook, StackEffect, StackType, TraceEvent, TraceSink, VecTraceSink,
@@ -40,9 +40,9 @@ pub use modules::standard::*;
 /// Prelude module for convenient imports
 pub mod prelude {
     pub use crate::errors::{CodeLocation, ForthicError};
-    pub use crate::interpreter::{Interpreter, Stack};
-    pub use crate::literals::{ForthicValue, LiteralHandler};
-    pub use crate::module::{Module, Variable, Word};
+    pub use crate::interpreter::{parse_requires, CompiledProgram, Interpreter, Stack};
+    pub use crate::literals::{CompiledBlock, ForthicValue, LiteralHandler};
+    pub use crate::module::{Module, PushBlockWord, Variable, Word};
     pub use crate::policy::{
         AllowAllPolicy, Capability, CapabilitySet, ExecContext, ExecLimits, LiftingMeta,
         NoopTraceSink, PolicyDecision, PolicyHook, StackEffect, StackType, TraceEvent, TraceSink,

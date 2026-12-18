@@ -19,91 +19,79 @@
 
 use crate::errors::{CodeLocation, ForthicError};
 use crate::literals::{to_bool, to_float, to_int, to_literal_date, to_time, to_zoned_datetime};
-use crate::literals::{ForthicValue, LiteralHandler};
-use crate::module::{DefinitionWord, InterpreterContext, Module, PushValueWord, Word};
-use crate::policy::{ExecContext, PolicyDecision, PolicyHook, TraceEvent, TraceSink};
+use crate::literals::{CompiledBlock, ForthicValue, LiteralHandler};
+use crate::module::{
+    DefinitionWord, InterpreterContext, Module, PushBlockWord, PushValueWord, Word,
+};
+use crate::policy::{
+    CapabilitySet, ExecContext, PolicyDecision, PolicyHook, TraceEvent, TraceSink, WordProperties,
+};
 use crate::tokenizer::{Token, TokenType, Tokenizer};
+use indexmap::IndexMap;
+use std::collections::HashMap;
 use std::sync::Arc;
+
+// ========================================
+// Static Header Parsing & CompiledProgram
+// ========================================
+
+/// Parse static `# requires: mod1, mod2, ...` headers from a Forthic script.
+///
+/// Deduplicates module names while preserving declaration order.
+pub fn parse_requires(code: &str) -> Vec<String> {
+    let mut requires = Vec::new();
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let rest = rest.trim();
+            if let Some(mods) = rest.strip_prefix("requires:") {
+                for item in mods.split(',') {
+                    let name = item.trim();
+                    if !name.is_empty() && !requires.iter().any(|r| r == name) {
+                        requires.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    requires
+}
+
+/// Statically compiled Forthic program produced by [`Interpreter::compile`].
+///
+/// Can be inspected by `fxsh verify` (capabilities, properties, tags, `# requires:`)
+/// before executing a single word via [`Interpreter::execute_compiled`].
+#[derive(Clone)]
+pub struct CompiledProgram {
+    pub requires: Vec<String>,
+    pub definitions: Vec<Arc<DefinitionWord>>,
+    pub words: Vec<Arc<dyn Word>>,
+    pub locations: Vec<Option<CodeLocation>>,
+}
+
+impl CompiledProgram {
+    /// Functorial union of capabilities across all top-level words (and any
+    /// nested static `( ... )` blocks or referenced definitions).
+    pub fn capabilities(&self) -> CapabilitySet {
+        self.words
+            .iter()
+            .fold(CapabilitySet::empty(), |acc, w| acc.union(&w.capabilities()))
+    }
+
+    /// Functorial composition of algebraic properties and policy tags across
+    /// all top-level words (including nested static blocks).
+    pub fn properties(&self) -> WordProperties {
+        self.words
+            .iter()
+            .fold(WordProperties::pure().with_idempotent(true), |acc, w| {
+                acc.compose(&w.properties())
+            })
+    }
+}
 
 // ========================================
 // Special Word Classes
 // ========================================
-
-/// StartModuleWord - Handles module creation and switching
-///
-/// Pushes a module onto the module stack, creating it if necessary.
-/// An empty name refers to the app module.
-#[derive(Debug, Clone)]
-pub struct StartModuleWord {
-    name: String,
-}
-
-impl StartModuleWord {
-    pub fn new(name: String) -> Self {
-        Self { name }
-    }
-}
-
-impl Word for StartModuleWord {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        // The app module is the only module with a blank name
-        if self.name.is_empty() {
-            let app_module = context.get_app_module().clone();
-            context.module_stack_push(app_module);
-            return Ok(());
-        }
-
-        // If the module is used by the current module, push it onto the stack, otherwise
-        // create a new module.
-        let module = match context.cur_module().find_module(&self.name) {
-            Some(m) => m.clone(),
-            None => {
-                let new_module = Module::new(self.name.clone());
-                context.cur_module_mut().register_module(
-                    self.name.clone(),
-                    self.name.clone(),
-                    new_module.clone(),
-                );
-                new_module
-            }
-        };
-        context.module_stack_push(module);
-        Ok(())
-    }
-}
-
-/// EndModuleWord - Pops the current module from the module stack
-///
-/// Completes module context and returns to the previous module.
-#[derive(Debug, Clone)]
-pub struct EndModuleWord;
-
-impl Default for EndModuleWord {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EndModuleWord {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Word for EndModuleWord {
-    fn name(&self) -> &str {
-        "}"
-    }
-
-    fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        context.module_stack_pop()?;
-        Ok(())
-    }
-}
 
 /// EndArrayWord - Collects items from stack into an array
 ///
@@ -429,6 +417,13 @@ pub struct Interpreter {
 
     /// Optional trace sink for Per-Run Receipts (None = zero-overhead no-op)
     trace_sink: Option<Arc<dyn TraceSink>>,
+
+    /// Lexical `.vars` frame stack (root frame at index 0; child frames pushed
+    /// on `( ... )` block execution and popped on exit).
+    lexical_frames: Vec<IndexMap<String, ForthicValue>>,
+
+    /// Stack of in-progress `( ... )` blocks during `run()` tokenization.
+    block_stack: Vec<(Vec<Arc<dyn Word>>, Vec<Option<CodeLocation>>, CodeLocation)>,
 }
 
 impl Interpreter {
@@ -461,6 +456,8 @@ impl Interpreter {
             exec_context: ExecContext::new(),
             policy_hook: None,
             trace_sink: None,
+            lexical_frames: vec![IndexMap::new()],
+            block_stack: Vec::new(),
         };
 
         // Register default literal handlers
@@ -639,6 +636,89 @@ impl Interpreter {
         self.is_memo_definition = false;
         self.cur_definition = None;
         self.exec_context.reset_counters();
+        self.lexical_frames = vec![IndexMap::new()];
+        self.block_stack.clear();
+    }
+
+    // ========================================
+    // Lexical Scoping & Block Execution
+    // ========================================
+
+    /// Bind a variable in the innermost active lexical frame.
+    pub fn store_var(&mut self, name: String, value: ForthicValue) {
+        if let Some(frame) = self.lexical_frames.last_mut() {
+            frame.insert(name, value);
+        } else {
+            let mut frame = IndexMap::new();
+            frame.insert(name, value);
+            self.lexical_frames.push(frame);
+        }
+    }
+
+    /// Read a variable by searching lexical frames from innermost to outermost.
+    pub fn load_var(&self, name: &str) -> Option<ForthicValue> {
+        self.lexical_frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.get(name).cloned())
+    }
+
+    /// Snapshot all currently visible lexical `.vars` (outer -> inner so inner
+    /// bindings shadow outer ones) for automatic lexical capture by `( ... )`.
+    pub fn snapshot_lexical_vars(&self) -> IndexMap<String, ForthicValue> {
+        let mut merged = IndexMap::new();
+        for frame in &self.lexical_frames {
+            for (k, v) in frame {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        merged
+    }
+
+    /// Execute a statically compiled [`CompiledBlock`] inside a fresh child
+    /// lexical frame seeded with the block's captured variables.
+    ///
+    /// Always pops the child frame on return (including error paths), and
+    /// routes every word through [`Self::dispatch_word`] so `ExecLimits`,
+    /// `PolicyHook`, and `TraceSink` are enforced inside blocks.
+    pub fn execute_block(&mut self, block: &CompiledBlock) -> Result<(), ForthicError> {
+        let child_frame = block.captured_vars.clone().unwrap_or_default();
+        self.lexical_frames.push(child_frame);
+
+        let result = (|| {
+            for (i, word) in block.words.iter().enumerate() {
+                let loc = block.locations.get(i).cloned().flatten();
+                self.dispatch_word(word.as_ref())
+                    .map_err(|e| e.with_location(loc))?;
+            }
+            Ok(())
+        })();
+
+        self.lexical_frames.pop();
+        result
+    }
+
+    /// Register an immutable host capability module with a mandatory non-empty
+    /// prefix (e.g. `"git"`, `"fs"`, `"llm"` -> `git.LOG`, `fs.READ`, `llm.ASK`).
+    pub fn register_host_module(
+        &mut self,
+        module: Module,
+        prefix: &str,
+    ) -> Result<(), ForthicError> {
+        let trimmed = prefix.trim();
+        if trimmed.is_empty() {
+            return Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: format!(
+                    "Host module '{}' requires a non-empty prefix (mandatory module.WORD namespacing)",
+                    module.get_name()
+                ),
+                location: None,
+                cause: None,
+            });
+        }
+        self.import_module(module, trimmed);
+        Ok(())
     }
 
     // ========================================
@@ -861,7 +941,8 @@ impl Interpreter {
             TokenType::EndArray => self.handle_end_array_token(token),
             TokenType::StartRecord => self.handle_start_record_token(token),
             TokenType::EndRecord => self.handle_end_record_token(token),
-            TokenType::StartBlock | TokenType::EndBlock => Ok(()),
+            TokenType::StartBlock => self.handle_start_block_token(token),
+            TokenType::EndBlock => self.handle_end_block_token(token),
             TokenType::StartDef => self.handle_start_definition_token(token),
             TokenType::StartMemo => self.handle_start_memo_token(token),
             TokenType::EndDef => self.handle_end_definition_token(token),
@@ -919,39 +1000,26 @@ impl Interpreter {
         self.handle_word(word, Some(token.location))
     }
 
-    /// Handle start module tokens
-    ///
-    /// Start/end module tokens are IMMEDIATE words - they execute even during compilation
-    /// and are also added to the current definition.
-    fn handle_start_module_token(&mut self, token: Token) -> Result<(), ForthicError> {
-        let word = Arc::new(StartModuleWord::new(token.string.clone()));
-
-        // If compiling, add to definition
-        if self.is_compiling {
-            if let Some(def) = &mut self.cur_definition {
-                def.add_word(word.clone(), Some(token.location.clone()));
-            }
-        }
-
-        // Always execute (IMMEDIATE word)
-        word.execute(self)
-            .map_err(|e| e.with_location(Some(token.location)))
+    /// Handle start block tokens `(`
+    fn handle_start_block_token(&mut self, token: Token) -> Result<(), ForthicError> {
+        self.block_stack
+            .push((Vec::new(), Vec::new(), token.location));
+        Ok(())
     }
 
-    /// Handle end module tokens }
-    fn handle_end_module_token(&mut self, token: Token) -> Result<(), ForthicError> {
-        let word = Arc::new(EndModuleWord::new());
-
-        // If compiling, add to definition
-        if self.is_compiling {
-            if let Some(def) = &mut self.cur_definition {
-                def.add_word(word.clone(), Some(token.location.clone()));
-            }
-        }
-
-        // Always execute (IMMEDIATE word)
-        word.execute(self)
-            .map_err(|e| e.with_location(Some(token.location)))
+    /// Handle end block tokens `)`
+    fn handle_end_block_token(&mut self, token: Token) -> Result<(), ForthicError> {
+        let Some((words, locations, start_loc)) = self.block_stack.pop() else {
+            return Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "Unmatched ')' (no matching '(')".to_string(),
+                location: Some(token.location),
+                cause: None,
+            });
+        };
+        let block = CompiledBlock::new(words, locations);
+        let word = Arc::new(PushBlockWord::new(block));
+        self.handle_word(word, Some(start_loc))
     }
 
     /// Handle start definition tokens :
@@ -1019,6 +1087,15 @@ impl Interpreter {
 
     /// Handle end-of-stream tokens
     fn handle_eos_token(&mut self, token: Token) -> Result<(), ForthicError> {
+        if let Some((_, _, start_loc)) = self.block_stack.pop() {
+            self.block_stack.clear();
+            return Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "Unterminated '(' block (missing ')')".to_string(),
+                location: Some(start_loc),
+                cause: None,
+            });
+        }
         if self.is_compiling {
             return Err(ForthicError::MissingSemicolon {
                 forthic: String::new(),
@@ -1037,17 +1114,19 @@ impl Interpreter {
 
     /// Execute or compile a word
     ///
-    /// If compiling, adds word to the current definition together with its
-    /// call-site location (recorded on the definition, parallel to its
-    /// words — never on the shared Word object). Otherwise executes the word
-    /// immediately, stamping any error that lacks a location with the
-    /// call site.
+    /// If inside a `( ... )` block, appends to the innermost block. Otherwise,
+    /// if compiling a `: ... ;` definition, appends to the current definition.
+    /// Otherwise executes immediately via `dispatch_word`.
     fn handle_word(
         &mut self,
         word: Arc<dyn Word>,
         location: Option<CodeLocation>,
     ) -> Result<(), ForthicError> {
-        if self.is_compiling {
+        if let Some((words, locations, _)) = self.block_stack.last_mut() {
+            words.push(word);
+            locations.push(location);
+            Ok(())
+        } else if self.is_compiling {
             if let Some(def) = &mut self.cur_definition {
                 def.add_word(word, location);
             }
@@ -1056,6 +1135,246 @@ impl Interpreter {
             self.dispatch_word(word.as_ref())
                 .map_err(|e| e.with_location(location))
         }
+    }
+
+    // ========================================
+    // Compile-Before-Run (Static Verification Path)
+    // ========================================
+
+    /// Statically compile Forthic source into a [`CompiledProgram`] **without
+    /// executing a single word** or mutating interpreter state.
+    ///
+    /// Compiles `# requires:` headers, `: NAME ... ;` definitions, nested
+    /// `( ... )` blocks, and top-level word sequences so `fxsh verify` can
+    /// inspect capabilities, tags, and signatures pre-flight.
+    pub fn compile(&self, code: &str) -> Result<CompiledProgram, ForthicError> {
+        let requires = parse_requires(code);
+        let mut tokenizer = Tokenizer::new(code.to_string(), None, false);
+
+        let mut definitions: Vec<Arc<DefinitionWord>> = Vec::new();
+        let mut local_defs: HashMap<String, Arc<dyn Word>> = HashMap::new();
+        let mut top_words: Vec<Arc<dyn Word>> = Vec::new();
+        let mut top_locations: Vec<Option<CodeLocation>> = Vec::new();
+
+        let mut cur_def: Option<DefinitionWord> = None;
+        let mut block_stack: Vec<(Vec<Arc<dyn Word>>, Vec<Option<CodeLocation>>, CodeLocation)> =
+            Vec::new();
+
+        let emit = |word: Arc<dyn Word>,
+                    loc: Option<CodeLocation>,
+                    block_stack: &mut Vec<(
+                        Vec<Arc<dyn Word>>,
+                        Vec<Option<CodeLocation>>,
+                        CodeLocation,
+                    )>,
+                    cur_def: &mut Option<DefinitionWord>,
+                    top_words: &mut Vec<Arc<dyn Word>>,
+                    top_locations: &mut Vec<Option<CodeLocation>>| {
+            if let Some((words, locs, _)) = block_stack.last_mut() {
+                words.push(word);
+                locs.push(loc);
+            } else if let Some(def) = cur_def.as_mut() {
+                def.add_word(word, loc);
+            } else {
+                top_words.push(word);
+                top_locations.push(loc);
+            }
+        };
+
+        loop {
+            let token = tokenizer.next_token().map_err(|e| e.with_forthic(code))?;
+            match token.token_type {
+                TokenType::Eos => {
+                    if let Some((_, _, start_loc)) = block_stack.pop() {
+                        return Err(ForthicError::InvalidOperation {
+                            forthic: code.to_string(),
+                            message: "Unterminated '(' block (missing ')')".to_string(),
+                            location: Some(start_loc),
+                            cause: None,
+                        });
+                    }
+                    if cur_def.is_some() {
+                        return Err(ForthicError::MissingSemicolon {
+                            forthic: code.to_string(),
+                            location: Some(token.location),
+                            cause: None,
+                        });
+                    }
+                    break;
+                }
+                TokenType::Comment => {}
+                TokenType::String => {
+                    let word: Arc<dyn Word> = Arc::new(PushValueWord::new(
+                        "<string>".to_string(),
+                        ForthicValue::String(token.string),
+                    ));
+                    emit(
+                        word,
+                        Some(token.location),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+                TokenType::DotSymbol => {
+                    let word: Arc<dyn Word> = Arc::new(PushValueWord::new(
+                        "<dot-symbol>".to_string(),
+                        ForthicValue::DotSymbol(token.string),
+                    ));
+                    emit(
+                        word,
+                        Some(token.location),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+                TokenType::StartArray => {
+                    let word: Arc<dyn Word> = Arc::new(PushValueWord::new(
+                        "<start_array_token>".to_string(),
+                        ForthicValue::StartArrayMarker,
+                    ));
+                    emit(
+                        word,
+                        Some(token.location),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+                TokenType::EndArray => {
+                    let word: Arc<dyn Word> = Arc::new(EndArrayWord::new());
+                    emit(
+                        word,
+                        Some(token.location),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+                TokenType::StartRecord => {
+                    let word: Arc<dyn Word> = Arc::new(PushValueWord::new(
+                        "<start_record_token>".to_string(),
+                        ForthicValue::StartRecordMarker,
+                    ));
+                    emit(
+                        word,
+                        Some(token.location),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+                TokenType::EndRecord => {
+                    let word: Arc<dyn Word> = Arc::new(EndRecordWord::new());
+                    emit(
+                        word,
+                        Some(token.location),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+                TokenType::StartBlock => {
+                    block_stack.push((Vec::new(), Vec::new(), token.location));
+                }
+                TokenType::EndBlock => {
+                    let Some((words, locs, start_loc)) = block_stack.pop() else {
+                        return Err(ForthicError::InvalidOperation {
+                            forthic: code.to_string(),
+                            message: "Unmatched ')' (no matching '(')".to_string(),
+                            location: Some(token.location),
+                            cause: None,
+                        });
+                    };
+                    let word: Arc<dyn Word> =
+                        Arc::new(PushBlockWord::new(CompiledBlock::new(words, locs)));
+                    emit(
+                        word,
+                        Some(start_loc),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+                TokenType::StartDef | TokenType::StartMemo => {
+                    if cur_def.is_some() || !block_stack.is_empty() {
+                        return Err(ForthicError::MissingSemicolon {
+                            forthic: code.to_string(),
+                            location: Some(token.location),
+                            cause: None,
+                        });
+                    }
+                    let mut def = DefinitionWord::new(token.string);
+                    def.set_location(token.location);
+                    cur_def = Some(def);
+                }
+                TokenType::EndDef => {
+                    if !block_stack.is_empty() {
+                        return Err(ForthicError::InvalidOperation {
+                            forthic: code.to_string(),
+                            message: "Unterminated '(' block before ';'".to_string(),
+                            location: Some(token.location),
+                            cause: None,
+                        });
+                    }
+                    let Some(def) = cur_def.take() else {
+                        return Err(ForthicError::ExtraSemicolon {
+                            forthic: code.to_string(),
+                            location: Some(token.location),
+                            cause: None,
+                        });
+                    };
+                    let arc_def = Arc::new(def);
+                    local_defs.insert(arc_def.name().to_string(), arc_def.clone());
+                    definitions.push(arc_def);
+                }
+                TokenType::Word => {
+                    let word = if let Some(local) = local_defs.get(&token.string) {
+                        local.clone()
+                    } else {
+                        self.find_word(&token.string)
+                            .map_err(|e| e.with_location(Some(token.location.clone())).with_forthic(code))?
+                    };
+                    emit(
+                        word,
+                        Some(token.location),
+                        &mut block_stack,
+                        &mut cur_def,
+                        &mut top_words,
+                        &mut top_locations,
+                    );
+                }
+            }
+        }
+
+        Ok(CompiledProgram {
+            requires,
+            definitions,
+            words: top_words,
+            locations: top_locations,
+        })
+    }
+
+    /// Execute a previously compiled [`CompiledProgram`], registering its
+    /// definitions and routing every word through [`Self::dispatch_word`].
+    pub fn execute_compiled(&mut self, program: &CompiledProgram) -> Result<(), ForthicError> {
+        for def in &program.definitions {
+            self.cur_module_mut().add_word(def.clone());
+        }
+        for (i, word) in program.words.iter().enumerate() {
+            let loc = program.locations.get(i).cloned().flatten();
+            self.dispatch_word(word.as_ref())
+                .map_err(|e| e.with_location(loc))?;
+        }
+        Ok(())
     }
 
     // ========================================
@@ -1303,11 +1622,19 @@ impl InterpreterContext for Interpreter {
     }
 
     fn find_variable_value(&self, name: &str) -> Option<ForthicValue> {
-        // Top of the module stack first (mirrors ts find_module_variable)
-        self.module_stack
-            .iter()
-            .rev()
-            .find_map(|m| m.get_variable(name).map(|v| v.get_value().clone()))
+        self.load_var(name)
+    }
+
+    fn store_var(&mut self, name: String, value: ForthicValue) {
+        Interpreter::store_var(self, name, value)
+    }
+
+    fn snapshot_lexical_vars(&self) -> IndexMap<String, ForthicValue> {
+        Interpreter::snapshot_lexical_vars(self)
+    }
+
+    fn execute_block(&mut self, block: &CompiledBlock) -> Result<(), ForthicError> {
+        Interpreter::execute_block(self, block)
     }
 
     fn use_module(&mut self, name: &str, prefix: &str) -> Result<(), ForthicError> {
