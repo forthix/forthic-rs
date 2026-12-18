@@ -224,6 +224,38 @@ pub enum ForthicError {
         #[source]
         cause: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
+
+    /// Runtime policy hook denied execution of a word
+    #[error("Policy denied word '{word}': {reason}")]
+    PolicyDenied {
+        forthic: String,
+        word: String,
+        reason: String,
+        location: Option<CodeLocation>,
+        #[source]
+        cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
+
+    /// Runtime policy hook requires human/external approval before executing a word
+    #[error("Approval required for word '{word}': {reason}")]
+    ApprovalRequired {
+        forthic: String,
+        word: String,
+        reason: String,
+        location: Option<CodeLocation>,
+        #[source]
+        cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
+
+    /// Execution budget (`max_steps`, `deadline`, or `max_llm_calls`) exceeded
+    #[error("{message}")]
+    ExecutionLimitExceeded {
+        forthic: String,
+        message: String,
+        location: Option<CodeLocation>,
+        #[source]
+        cause: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
 }
 
 impl ForthicError {
@@ -250,7 +282,10 @@ impl ForthicError {
             | Self::UnknownToken { location, .. }
             | Self::Module { location, .. }
             | Self::TooManyAttempts { location, .. }
-            | Self::InvalidOperation { location, .. } => {
+            | Self::InvalidOperation { location, .. }
+            | Self::PolicyDenied { location, .. }
+            | Self::ApprovalRequired { location, .. }
+            | Self::ExecutionLimitExceeded { location, .. } => {
                 if location.is_none() {
                     *location = loc;
                 }
@@ -283,7 +318,10 @@ impl ForthicError {
             | Self::UnknownToken { forthic, .. }
             | Self::Module { forthic, .. }
             | Self::TooManyAttempts { forthic, .. }
-            | Self::InvalidOperation { forthic, .. } => {
+            | Self::InvalidOperation { forthic, .. }
+            | Self::PolicyDenied { forthic, .. }
+            | Self::ApprovalRequired { forthic, .. }
+            | Self::ExecutionLimitExceeded { forthic, .. } => {
                 if forthic.is_empty() {
                     *forthic = code.to_string();
                 }
@@ -314,6 +352,9 @@ impl ForthicError {
             Self::TooManyAttempts { .. } => "TooManyAttempts",
             Self::IntentionalStop { .. } => "IntentionalStop",
             Self::InvalidOperation { .. } => "InvalidOperation",
+            Self::PolicyDenied { .. } => "PolicyDenied",
+            Self::ApprovalRequired { .. } => "ApprovalRequired",
+            Self::ExecutionLimitExceeded { .. } => "ExecutionLimitExceeded",
         }
     }
 
@@ -333,7 +374,10 @@ impl ForthicError {
             | Self::UnknownToken { forthic, .. }
             | Self::Module { forthic, .. }
             | Self::TooManyAttempts { forthic, .. }
-            | Self::InvalidOperation { forthic, .. } => Some(forthic),
+            | Self::InvalidOperation { forthic, .. }
+            | Self::PolicyDenied { forthic, .. }
+            | Self::ApprovalRequired { forthic, .. }
+            | Self::ExecutionLimitExceeded { forthic, .. } => Some(forthic),
             Self::WordExecution { .. } | Self::IntentionalStop { .. } => None,
         }
     }
@@ -354,7 +398,10 @@ impl ForthicError {
             | Self::UnknownToken { location, .. }
             | Self::Module { location, .. }
             | Self::TooManyAttempts { location, .. }
-            | Self::InvalidOperation { location, .. } => location.as_ref(),
+            | Self::InvalidOperation { location, .. }
+            | Self::PolicyDenied { location, .. }
+            | Self::ApprovalRequired { location, .. }
+            | Self::ExecutionLimitExceeded { location, .. } => location.as_ref(),
             Self::WordExecution { call_location, .. } => call_location.as_ref(),
             Self::IntentionalStop { .. } => None,
         }

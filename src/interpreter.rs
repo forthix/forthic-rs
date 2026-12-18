@@ -21,6 +21,7 @@ use crate::errors::{CodeLocation, ForthicError};
 use crate::literals::{to_bool, to_float, to_int, to_literal_date, to_time, to_zoned_datetime};
 use crate::literals::{ForthicValue, LiteralHandler};
 use crate::module::{DefinitionWord, InterpreterContext, Module, PushValueWord, Word};
+use crate::policy::{ExecContext, PolicyDecision, PolicyHook, TraceEvent, TraceSink};
 use crate::tokenizer::{Token, TokenType, Tokenizer};
 use std::sync::Arc;
 
@@ -295,6 +296,15 @@ pub struct Interpreter {
 
     /// Literal handlers for parsing values (checked in registration order)
     literal_handlers: Vec<LiteralHandler>,
+
+    /// Execution context (resource limits, step/LLM counters, dry_run mode)
+    exec_context: ExecContext,
+
+    /// Optional runtime pre-word policy hook (None = zero-overhead allow-all)
+    policy_hook: Option<Arc<dyn PolicyHook>>,
+
+    /// Optional trace sink for Per-Run Receipts (None = zero-overhead no-op)
+    trace_sink: Option<Arc<dyn TraceSink>>,
 }
 
 impl Interpreter {
@@ -324,6 +334,9 @@ impl Interpreter {
             is_memo_definition: false,
             cur_definition: None,
             literal_handlers: Vec::new(),
+            exec_context: ExecContext::new(),
+            policy_hook: None,
+            trace_sink: None,
         };
 
         // Register default literal handlers
@@ -501,6 +514,98 @@ impl Interpreter {
         self.is_compiling = false;
         self.is_memo_definition = false;
         self.cur_definition = None;
+        self.exec_context.reset_counters();
+    }
+
+    // ========================================
+    // Policy, Limits & Trace Hooks
+    // ========================================
+
+    /// Configure the execution context (limits and `dry_run` mode).
+    pub fn set_exec_context(&mut self, ctx: ExecContext) {
+        self.exec_context = ctx;
+    }
+
+    /// Read the active execution context.
+    pub fn exec_context(&self) -> &ExecContext {
+        &self.exec_context
+    }
+
+    /// Mutably access the active execution context.
+    pub fn exec_context_mut(&mut self) -> &mut ExecContext {
+        &mut self.exec_context
+    }
+
+    /// Attach or clear the pre-word [`PolicyHook`].
+    pub fn set_policy_hook(&mut self, hook: Option<Arc<dyn PolicyHook>>) {
+        self.policy_hook = hook;
+    }
+
+    /// Attach or clear the [`TraceSink`] for Per-Run Receipts.
+    pub fn set_trace_sink(&mut self, sink: Option<Arc<dyn TraceSink>>) {
+        self.trace_sink = sink;
+    }
+
+    /// Pre-word gate enforcing `ExecLimits` and `PolicyHook`.
+    pub(crate) fn before_word_execute(
+        &mut self,
+        word: &dyn Word,
+    ) -> Result<Option<usize>, ForthicError> {
+        let caps = word.capabilities();
+        let step = self
+            .exec_context
+            .check_and_record_step(word.name(), &caps)?;
+
+        if let Some(hook) = self.policy_hook.clone() {
+            match hook.before_word(word, &self.exec_context) {
+                PolicyDecision::Allow => {}
+                PolicyDecision::Deny(reason) => {
+                    return Err(ForthicError::PolicyDenied {
+                        forthic: String::new(),
+                        word: word.name().to_string(),
+                        reason,
+                        location: None,
+                        cause: None,
+                    });
+                }
+                PolicyDecision::RequireApproval(reason) => {
+                    return Err(ForthicError::ApprovalRequired {
+                        forthic: String::new(),
+                        word: word.name().to_string(),
+                        reason,
+                        location: None,
+                        cause: None,
+                    });
+                }
+            }
+        }
+
+        Ok(Some(step))
+    }
+
+    /// Post-word observer emitting a [`TraceEvent`] when a [`TraceSink`] is attached.
+    pub(crate) fn after_word_execute(&mut self, word: &dyn Word, step: Option<usize>) {
+        if let Some(sink) = self.trace_sink.clone() {
+            let props = word.properties();
+            sink.record(TraceEvent {
+                step: step.unwrap_or_else(|| self.exec_context.steps()),
+                word: word.name().to_string(),
+                capabilities: word.capabilities(),
+                tags: props.tags,
+                dropped_state: props.dropped_state,
+                dry_run: self.exec_context.dry_run,
+            });
+        }
+    }
+
+    /// Single synchronous dispatch path enforcing `ExecLimits`, `PolicyHook`,
+    /// and `TraceSink` for every executed word (both top-level and inside
+    /// `DefinitionWord`s).
+    pub(crate) fn dispatch_word(&mut self, word: &dyn Word) -> Result<(), ForthicError> {
+        let step = self.before_word_execute(word)?;
+        word.execute(self)?;
+        self.after_word_execute(word, step);
+        Ok(())
     }
 
     // ========================================
@@ -808,7 +913,8 @@ impl Interpreter {
             }
             Ok(())
         } else {
-            word.execute(self).map_err(|e| e.with_location(location))
+            self.dispatch_word(word.as_ref())
+                .map_err(|e| e.with_location(location))
         }
     }
 
@@ -1071,6 +1177,18 @@ impl InterpreterContext for Interpreter {
         self.app_module.import_module(prefix, &module);
         self.module_stack[0].import_module(prefix, &module);
         Ok(())
+    }
+
+    fn before_word_execute(&mut self, word: &dyn Word) -> Result<Option<usize>, ForthicError> {
+        Interpreter::before_word_execute(self, word)
+    }
+
+    fn after_word_execute(&mut self, word: &dyn Word, step: Option<usize>) {
+        Interpreter::after_word_execute(self, word, step)
+    }
+
+    fn exec_context(&self) -> Option<&ExecContext> {
+        Some(&self.exec_context)
     }
 
     fn stack_pop(&mut self) -> Result<ForthicValue, ForthicError> {

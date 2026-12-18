@@ -26,6 +26,9 @@
 
 use crate::errors::{CodeLocation, ForthicError};
 use crate::literals::ForthicValue;
+use crate::policy::{
+    CapabilitySet, ExecContext, LiftingMeta, StackEffect, WordMetadata, WordProperties,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -48,11 +51,16 @@ use std::sync::{Arc, Mutex};
 /// });
 /// ```
 macro_rules! register_words {
-    ($module:expr, { $( $name:literal => $handler:expr, $effect:literal, $desc:literal );+ $(;)? }) => {
+    ($module:expr, { $( $name:literal => $handler:expr, $effect:literal, $desc:literal $(, $meta:expr )? );+ $(;)? }) => {
         $(
-            $module.add_exportable_word(std::sync::Arc::new(
-                $crate::module::ModuleWord::with_doc($name.to_string(), $handler, $effect, $desc),
-            ));
+            {
+                #[allow(unused_mut)]
+                let mut _word = $crate::module::ModuleWord::with_doc($name.to_string(), $handler, $effect, $desc);
+                $(
+                    _word = _word.with_metadata($meta);
+                )?
+                $module.add_exportable_word(std::sync::Arc::new(_word));
+            }
         )+
     };
 }
@@ -127,6 +135,22 @@ pub trait InterpreterContext {
             location: None,
             cause: None,
         })
+    }
+
+    /// Pre-word hook invoked before executing a word (enforces `ExecLimits`
+    /// and `PolicyHook` in `Interpreter`). Returns `Some(step)` when a step
+    /// was recorded. Defaults to a no-op so minimal test mocks keep compiling.
+    fn before_word_execute(&mut self, _word: &dyn Word) -> Result<Option<usize>, ForthicError> {
+        Ok(None)
+    }
+
+    /// Post-word hook invoked after executing a word (emits `TraceEvent` to
+    /// `TraceSink` in `Interpreter`). Defaults to a no-op.
+    fn after_word_execute(&mut self, _word: &dyn Word, _step: Option<usize>) {}
+
+    /// Read-only access to the active [`ExecContext`] (e.g. `dry_run` flag).
+    fn exec_context(&self) -> Option<&ExecContext> {
+        None
     }
 }
 
@@ -229,6 +253,29 @@ pub trait Word: Send + Sync {
     /// Documentation metadata, when the word carries any
     fn doc(&self) -> Option<&WordDoc> {
         None
+    }
+
+    /// Structured gradual stack signature (`Domain -> Codomain`).
+    fn signature(&self) -> StackEffect {
+        StackEffect::default()
+    }
+
+    /// Typed capability set required by this word (`∅` = pure).
+    fn capabilities(&self) -> CapabilitySet {
+        CapabilitySet::empty()
+    }
+
+    /// Algebraic/loss flags and extensible policy tags.
+    fn properties(&self) -> WordProperties {
+        WordProperties::pure()
+    }
+
+    /// Thin-region lifting metadata (description, canonical examples, flow pattern).
+    fn lifting(&self) -> LiftingMeta {
+        match self.doc() {
+            Some(doc) => LiftingMeta::new(doc.description),
+            None => LiftingMeta::default(),
+        }
     }
 
     /// Get the word's source string representation
@@ -344,6 +391,20 @@ impl Word for DefinitionWord {
         &self.name
     }
 
+    fn capabilities(&self) -> CapabilitySet {
+        self.words
+            .iter()
+            .fold(CapabilitySet::empty(), |acc, w| acc.union(&w.capabilities()))
+    }
+
+    fn properties(&self) -> WordProperties {
+        self.words
+            .iter()
+            .fold(WordProperties::pure().with_idempotent(true), |acc, w| {
+                acc.compose(&w.properties())
+            })
+    }
+
     fn location(&self) -> Option<&CodeLocation> {
         self.location.as_ref()
     }
@@ -354,11 +415,20 @@ impl Word for DefinitionWord {
 
     fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         for (i, word) in self.words.iter().enumerate() {
-            word.execute(context).map_err(|e| match e {
-                // IntentionalStop is flow control, not failure: hosts match
-                // on it after a debugging stop, so it must keep its identity
-                // (and message) instead of being wrapped in WordExecution
-                stop @ ForthicError::IntentionalStop { .. } => stop,
+            let result = (|| {
+                let step = context.before_word_execute(word.as_ref())?;
+                word.execute(context)?;
+                context.after_word_execute(word.as_ref(), step);
+                Ok(())
+            })();
+            result.map_err(|e| match e {
+                // Flow-control and policy/limit errors keep their identity
+                // instead of being wrapped in WordExecution so hosts can match
+                // on them directly.
+                err @ (ForthicError::IntentionalStop { .. }
+                | ForthicError::PolicyDenied { .. }
+                | ForthicError::ApprovalRequired { .. }
+                | ForthicError::ExecutionLimitExceeded { .. }) => err,
                 e => ForthicError::WordExecution {
                     message: format!("Error executing {}", self.name),
                     inner_error: Box::new(e),
@@ -525,6 +595,26 @@ impl Word for ExecuteWord {
         &self.name
     }
 
+    fn doc(&self) -> Option<&WordDoc> {
+        self.target_word.doc()
+    }
+
+    fn signature(&self) -> StackEffect {
+        self.target_word.signature()
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.target_word.capabilities()
+    }
+
+    fn properties(&self) -> WordProperties {
+        self.target_word.properties()
+    }
+
+    fn lifting(&self) -> LiftingMeta {
+        self.target_word.lifting()
+    }
+
     fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         self.target_word.execute(context)
     }
@@ -541,6 +631,7 @@ pub struct ModuleWord {
     error_handlers: Mutex<Vec<Arc<dyn WordErrorHandler>>>,
     location: Option<CodeLocation>,
     doc: Option<WordDoc>,
+    metadata: WordMetadata,
 }
 
 impl ModuleWord {
@@ -552,6 +643,7 @@ impl ModuleWord {
             error_handlers: Mutex::new(Vec::new()),
             location: None,
             doc: None,
+            metadata: WordMetadata::default(),
         }
     }
 
@@ -567,7 +659,38 @@ impl ModuleWord {
             stack_effect,
             description,
         });
+        word.metadata.lifting = LiftingMeta::new(description);
         word
+    }
+
+    /// Attach a full [`WordMetadata`] bundle to this word.
+    pub fn with_metadata(mut self, metadata: WordMetadata) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    /// Attach a structured [`StackEffect`].
+    pub fn with_signature(mut self, signature: StackEffect) -> Self {
+        self.metadata.signature = signature;
+        self
+    }
+
+    /// Attach a [`CapabilitySet`].
+    pub fn with_capabilities(mut self, capabilities: CapabilitySet) -> Self {
+        self.metadata.capabilities = capabilities;
+        self
+    }
+
+    /// Attach [`WordProperties`] (including policy tags).
+    pub fn with_properties(mut self, properties: WordProperties) -> Self {
+        self.metadata.properties = properties;
+        self
+    }
+
+    /// Attach [`LiftingMeta`].
+    pub fn with_lifting(mut self, lifting: LiftingMeta) -> Self {
+        self.metadata.lifting = lifting;
+        self
     }
 
     /// Add an error handler to this word
@@ -615,6 +738,22 @@ impl ModuleWord {
 impl Word for ModuleWord {
     fn doc(&self) -> Option<&WordDoc> {
         self.doc.as_ref()
+    }
+
+    fn signature(&self) -> StackEffect {
+        self.metadata.signature.clone()
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        self.metadata.capabilities.clone()
+    }
+
+    fn properties(&self) -> WordProperties {
+        self.metadata.properties.clone()
+    }
+
+    fn lifting(&self) -> LiftingMeta {
+        self.metadata.lifting.clone()
     }
 
     fn name(&self) -> &str {
