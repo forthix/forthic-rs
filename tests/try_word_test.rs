@@ -142,7 +142,7 @@ fn test_unwrap_rejects_non_outcomes() {
 
 #[test]
 fn test_map_outcomes_wraps_successes() {
-    let result = run("[ 1 2 ] '2 *' [ .outcomes TRUE ] ~> MAP");
+    let result = run("[ 1 2 ] ( 2 * ) [ .outcomes TRUE ] ~> MAP");
     match result {
         ForthicValue::Array(items) => {
             assert_eq!(ok_of(&items[0]), Some(&ForthicValue::Int(2)));
@@ -154,14 +154,14 @@ fn test_map_outcomes_wraps_successes() {
 
 #[test]
 fn test_map_outcomes_failures_strand_nothing() {
-    let stack = run_all("[ 1 2 ] 'NO-SUCH-WORD' [ .outcomes TRUE ] ~> MAP");
+    let stack = run_all("[ 1 2 ] ( DROP DROP + ) [ .outcomes TRUE ] ~> MAP");
     // MAP owns its pushes: exactly one result container, nothing stranded
     assert_eq!(stack.len(), 1);
     match &stack[0] {
         ForthicValue::Array(items) => {
             assert_eq!(items.len(), 2);
             for item in items {
-                assert_eq!(error_field(item, "error_type"), "UnknownWord");
+                assert_eq!(error_field(item, "error_type"), "StackUnderflow");
             }
         }
         other => panic!("expected array, got {other:?}"),
@@ -170,7 +170,7 @@ fn test_map_outcomes_failures_strand_nothing() {
 
 #[test]
 fn test_map_outcomes_mixes_success_and_failure() {
-    let stack = run_all("[ ( 5 ) ( + ) ] 'TRY' MAP");
+    let stack = run_all("[ ( 5 ) ( + ) ] ( TRY ) MAP");
     assert_eq!(stack.len(), 1);
     match &stack[0] {
         ForthicValue::Array(items) => {
@@ -183,7 +183,7 @@ fn test_map_outcomes_mixes_success_and_failure() {
 
 #[test]
 fn test_map_outcomes_with_depth() {
-    let result = run("[ [ 1 2 ] 5 ] '2 *' [ .depth 1 .outcomes TRUE ] ~> MAP");
+    let result = run("[ [ 1 2 ] 5 ] ( 2 * ) [ .depth 1 .outcomes TRUE ] ~> MAP");
     match result {
         ForthicValue::Array(items) => {
             match &items[0] {
@@ -205,7 +205,7 @@ fn test_try_inside_map_restores_items_the_documented_reason_for_outcomes() {
     // TRY is transactional: its snapshot includes the item MAP pushed, so a
     // failing element is faithfully restored... beneath the outcome record.
     // Correct TRY behavior, wrong tool for mapping — use outcomes mode.
-    let stack = run_all("[ 1 2 ] '( DROP DROP + ) TRY' MAP");
+    let stack = run_all("[ 1 2 ] ( ( DROP DROP + ) TRY ) MAP");
     assert_eq!(stack.len(), 3, "restored items + result array");
     assert_eq!(stack[0], ForthicValue::Int(1));
     assert_eq!(stack[1], ForthicValue::Int(2));

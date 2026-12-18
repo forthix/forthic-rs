@@ -16,8 +16,9 @@
 // entries in insertion order.
 
 use crate::errors::ForthicError;
-use crate::literals::ForthicValue;
+use crate::literals::{CompiledBlock, ForthicValue};
 use crate::module::{register_words, InterpreterContext, Module};
+use crate::policy::{LiftingMeta, WordMetadata, WordProperties};
 use indexmap::IndexMap;
 use std::collections::HashSet;
 
@@ -71,9 +72,9 @@ impl ArrayModule {
         // DROP, which in ts core means pop-top-of-stack — a cross-runtime
         // landmine
         register_words!(module, {
-            "LENGTH" => Self::word_length,
-                "( container:any -- length:number )",
-                "Length of an array or record (strings count characters; 0 for null). For strings prefer STR-LENGTH.";
+            "COUNT" => Self::word_count,
+                "( value:any -- length:number )",
+                "Polymorphic size: number of elements in an array, keys in a record, or characters (code points) in a string (0 for null)";
             "NTH" => Self::word_nth,
                 "( container:any n:number -- item:any )",
                 "Get nth element from array or record (insertion order; null if out of range)";
@@ -96,8 +97,8 @@ impl ArrayModule {
                 "( container:any n:number -- result:any )",
                 "Take last n elements from array or record (insertion order for records)";
             "MAP" => Self::word_map,
-                "( items:any forthic:string [options:WordOptions] -- mapped:any )",
-                "Map function over items. Options: with_key (bool), depth (num), outcomes (bool) — with outcomes each element maps to an ok/error record and per-element failures don't abort.";
+                "( items:any block:block [options:WordOptions] -- mapped:any )",
+                "Map a static ( ... ) block over items. Options: with_key (bool), depth (num), outcomes (bool) — with outcomes each element maps to an ok/error record and per-element failures don't abort.";
         });
     }
 
@@ -124,20 +125,8 @@ impl ArrayModule {
     /// supported — the rs interpreter is deliberately synchronous.
     fn word_map(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let options = Self::pop_options(context);
-        let forthic_val = context.stack_pop()?;
+        let block = Self::pop_block(context, "MAP")?;
         let items = context.stack_pop()?;
-
-        let forthic = match forthic_val {
-            ForthicValue::String(s) => s,
-            other => {
-                return Err(ForthicError::InvalidOperation {
-                    forthic: String::new(),
-                    message: format!("MAP requires a Forthic string, got {other:?}"),
-                    location: None,
-                    cause: None,
-                })
-            }
-        };
 
         let flags = MapFlags {
             with_key: options
@@ -167,19 +156,17 @@ impl ArrayModule {
             ForthicValue::Array(arr) => ForthicValue::Array(Self::map_descend_array(
                 context,
                 &arr,
-                &forthic,
+                &block,
                 flags.depth,
                 &flags,
             )?),
             ForthicValue::Record(rec) => ForthicValue::Record(Self::map_descend_record(
                 context,
                 &rec,
-                &forthic,
+                &block,
                 flags.depth,
                 &flags,
             )?),
-            // Non-container: pass through unchanged (ts's behavior here is a
-            // JS truthiness accident — {} for most scalars — not worth parity)
             other => other,
         };
 
@@ -190,7 +177,7 @@ impl ArrayModule {
     fn map_descend_array(
         context: &mut dyn InterpreterContext,
         items: &[ForthicValue],
-        forthic: &str,
+        block: &CompiledBlock,
         depth: i64,
         flags: &MapFlags,
     ) -> Result<Vec<ForthicValue>, ForthicError> {
@@ -201,7 +188,7 @@ impl ArrayModule {
                     accum.push(ForthicValue::Array(Self::map_descend_array(
                         context,
                         inner,
-                        forthic,
+                        block,
                         depth - 1,
                         flags,
                     )?));
@@ -210,18 +197,16 @@ impl ArrayModule {
                     accum.push(ForthicValue::Record(Self::map_descend_record(
                         context,
                         inner,
-                        forthic,
+                        block,
                         depth - 1,
                         flags,
                     )?));
                 }
-                // Scalar leaf (or depth exhausted): map it (ts #31 — never
-                // coerce leaves to empty containers)
                 leaf => accum.push(Self::map_one(
                     context,
                     ForthicValue::Int(i as i64),
                     leaf.clone(),
-                    forthic,
+                    block,
                     flags,
                 )?),
             }
@@ -232,7 +217,7 @@ impl ArrayModule {
     fn map_descend_record(
         context: &mut dyn InterpreterContext,
         items: &IndexMap<String, ForthicValue>,
-        forthic: &str,
+        block: &CompiledBlock,
         depth: i64,
         flags: &MapFlags,
     ) -> Result<IndexMap<String, ForthicValue>, ForthicError> {
@@ -240,16 +225,16 @@ impl ArrayModule {
         for (k, item) in items {
             let mapped = match item {
                 ForthicValue::Array(inner) if depth > 0 => ForthicValue::Array(
-                    Self::map_descend_array(context, inner, forthic, depth - 1, flags)?,
+                    Self::map_descend_array(context, inner, block, depth - 1, flags)?,
                 ),
                 ForthicValue::Record(inner) if depth > 0 => ForthicValue::Record(
-                    Self::map_descend_record(context, inner, forthic, depth - 1, flags)?,
+                    Self::map_descend_record(context, inner, block, depth - 1, flags)?,
                 ),
                 leaf => Self::map_one(
                     context,
                     ForthicValue::String(k.clone()),
                     leaf.clone(),
-                    forthic,
+                    block,
                     flags,
                 )?,
             };
@@ -258,17 +243,11 @@ impl ArrayModule {
         Ok(accum)
     }
 
-    /// Map one leaf: push [key] value, run the forthic, pop the result.
-    /// In outcomes mode each leaf yields {"ok": ...}/{"error": ...} instead,
-    /// with the snapshot taken BEFORE the pushes — MAP owns them, so a
-    /// failed element consumes the item and cannot strand it (this is why
-    /// outcomes lives on MAP rather than being composed from TRY, whose
-    /// snapshot would include the pushed item and faithfully restore it).
     fn map_one(
         context: &mut dyn InterpreterContext,
         key: ForthicValue,
         value: ForthicValue,
-        forthic: &str,
+        block: &CompiledBlock,
         flags: &MapFlags,
     ) -> Result<ForthicValue, ForthicError> {
         if !flags.outcomes {
@@ -276,7 +255,7 @@ impl ArrayModule {
                 context.stack_push(key);
             }
             context.stack_push(value);
-            context.run(forthic)?;
+            context.execute_block(block)?;
             return context.stack_pop();
         }
 
@@ -286,10 +265,8 @@ impl ArrayModule {
             context.stack_push(key);
         }
         context.stack_push(value);
-        match context.run(forthic) {
+        match context.execute_block(block) {
             Ok(()) => {
-                // Same payload rule as TRY, relative to the pre-push
-                // snapshot: a no-op code yields the pushed item itself
                 let after = context.stack_snapshot();
                 let unchanged = after == snapshot;
                 let payload = if !unchanged && !after.is_empty() {
@@ -327,15 +304,12 @@ impl ArrayModule {
         Ok(())
     }
 
-    fn word_length(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let container = context.stack_pop()?;
+    fn word_count(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let value = context.stack_pop()?;
 
-        let length = match container {
+        let length = match value {
             ForthicValue::Array(ref arr) => arr.len() as i64,
             ForthicValue::Record(ref rec) => rec.len() as i64,
-            // Chars, not bytes ('🦀' has length 1, not 4). ts currently
-            // reports UTF-16 units (2 for '🦀') — unifying on code points
-            // is backlog item 18.
             ForthicValue::String(ref s) => s.chars().count() as i64,
             ForthicValue::Null => 0,
             _ => 0,
@@ -640,44 +614,66 @@ impl ArrayModule {
     fn register_higher_order_words(module: &mut Module) {
         register_words!(module, {
             "FILTER" => Self::word_filter,
-                "( container:any forthic:string [options:WordOptions] -- filtered:any )",
-                "Filter items with predicate (record in -> record out). Options: with_key (bool).";
-            "FOREACH" => Self::word_foreach,
-                "( items:any forthic:string [options:WordOptions] -- ? )",
-                "Execute forthic for each item. Options: with_key (bool). For error tolerance compose with TRY or MAP outcomes.";
+                "( container:any block:block [options:WordOptions] -- filtered:any )",
+                "Filter items with predicate block (equalizer; record in -> record out). Options: with_key (bool).",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("items failing predicate dropped")),
+                    lifting: LiftingMeta::new("Filter items with predicate block"),
+                    ..WordMetadata::default()
+                };
+            "EACH" => Self::word_each,
+                "( items:any block:block [options:WordOptions] -- ? )",
+                "Execute ( ... ) block for each item. Options: with_key (bool).";
             "REDUCE" => Self::word_reduce,
-                "( container:any initial:any forthic:string -- result:any )",
-                "Reduce array or record with accumulator; the forthic must net ( acc item -- acc )";
+                "( container:any initial:any block:block -- result:any )",
+                "Reduce array or record with accumulator; block must net ( acc item -- acc )",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("individual elements folded into aggregate")),
+                    lifting: LiftingMeta::new("Reduce container with accumulator block"),
+                    ..WordMetadata::default()
+                };
             "FIND" => Self::word_find,
-                "( items:any forthic:string -- item:any )",
-                "Return the first item where forthic returns truthy, or null if none (short-circuits)";
-            "COUNT" => Self::word_count,
-                "( items:any forthic:string -- n:number )",
-                "Count items where forthic returns truthy";
+                "( items:any block:block -- item:any )",
+                "Return the first item where predicate block returns truthy, or null if none (short-circuits)";
             "SORT" => Self::word_sort,
                 "( container:any[] [options:WordOptions] -- sorted:any[] )",
-                "Sort container (stable; null sorts last). The comparator option is a KEY FUNCTION: it maps each element to its sort key.";
+                "Sort container (stable; null sorts last). Optional comparator block maps each element to its sort key.";
             "SORT-BY" => Self::word_sort_by,
-                "( items:any[] forthic:string -- sorted:any[] )",
-                "Sort items by the value forthic produces (ascending, stable)";
+                "( items:any[] block:block -- sorted:any[] )",
+                "Sort items by the value the ( ... ) block produces (ascending, stable)";
             "MIN-BY" => Self::word_min_by,
-                "( items:any[] forthic:string -- item:any )",
-                "Return the item with the smallest value produced by forthic. Null on empty input.";
+                "( items:any[] block:block -- item:any )",
+                "Return the item with the smallest value produced by block. Null on empty input.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("non-minimum elements dropped")),
+                    lifting: LiftingMeta::new("Find minimum item by key block"),
+                    ..WordMetadata::default()
+                };
             "MAX-BY" => Self::word_max_by,
-                "( items:any[] forthic:string -- item:any )",
-                "Return the item with the largest value produced by forthic. Null on empty input.";
+                "( items:any[] block:block -- item:any )",
+                "Return the item with the largest value produced by block. Null on empty input.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("non-maximum elements dropped")),
+                    lifting: LiftingMeta::new("Find maximum item by key block"),
+                    ..WordMetadata::default()
+                };
             "UNIQUE-BY" => Self::word_unique_by,
-                "( items:any[] forthic:string -- items:any[] )",
-                "Dedupe items by the key forthic produces (keeps first occurrence)";
+                "( items:any[] block:block -- items:any[] )",
+                "Dedupe items by the key block produces (keeps first occurrence)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_idempotent(true).with_lossy(true, Some("duplicate-key items dropped")),
+                    lifting: LiftingMeta::new("Deduplicate items by key block"),
+                    ..WordMetadata::default()
+                };
             "TIMES-RUN" => Self::word_times_run,
-                "( num_times:number forthic:string -- )",
-                "Run forthic num_times. Each invocation runs in the current stack — no automatic per-iteration value passing.";
+                "( num_times:number block:block -- )",
+                "Execute ( ... ) block num_times in the current stack.";
             "ZIP-WITH" => Self::word_zip_with,
-                "( container1:any[] container2:any[] forthic:string -- result:any[] )",
-                "Zip two arrays or two records element-wise with a combining function ( v1 v2 -- combined )";
+                "( container1:any[] container2:any[] block:block -- result:any[] )",
+                "Zip two arrays or two records element-wise with a combining block ( v1 v2 -- combined )";
             "MAP-AT" => Self::word_map_at,
-                "( container:any key:any forthic:string -- container:any )",
-                "Apply forthic to the value at key/index (or at a path, given an array), returning a new container with that slot transformed (jq's |= operator)";
+                "( container:any key:any block:block -- container:any )",
+                "Apply block to the value at key/index (or path array), returning a new container with that slot transformed";
         });
     }
 
@@ -685,13 +681,47 @@ impl ArrayModule {
         register_words!(module, {
             "SORT-U" => Self::word_sort_u,
                 "( items:any[] -- items:any[] )",
-                "Sort an array and remove duplicates (bash sort -u)";
+                "Sort an array and remove duplicates";
             "GROUP-BY" => Self::word_group_by,
-                "( items:any forthic:string [options:WordOptions] -- grouped:record )",
-                "Group items into a record keyed by the function's result. Options: with_key (bool).";
-            "GROUP-BY-FIELD" => Self::word_group_by_field,
-                "( container:any[] field:string -- grouped:record )",
-                "Group records by field value; an array field value puts the element in every named group";
+                "( items:any key_or_block:string|block [options:WordOptions] -- grouped:record )",
+                "Partition items into fibers keyed by field name or ( ... ) block (lossless). Options: with_key (bool).",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(false, None::<&str>),
+                    lifting: LiftingMeta::new("Partition items into fibers by field name or block"),
+                    ..WordMetadata::default()
+                };
+            "INDEX-BY" => Self::word_index_by,
+                "( items:any[] key_or_block:string|block -- indexed:record )",
+                "Deck 25.15 unique 1-to-1 fiber: index items by field name or block, erroring loudly on duplicate key collision.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(false, None::<&str>),
+                    lifting: LiftingMeta::new("Index items 1-to-1 by field or block; errors on key collision"),
+                    ..WordMetadata::default()
+                };
+            "JOIN-BY" => Self::word_join_by,
+                "( left:any[] right:any[] key_or_block:string|block -- joined:record )",
+                "Deck 25 pullback: align two collections by matching key/block into { key: { left: [...], right: [...] } }.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("unmatched left/right items excluded by pullback")),
+                    lifting: LiftingMeta::new("Pullback: join two collections on matching field or block"),
+                    ..WordMetadata::default()
+                };
+            "MERGE-BY" => Self::word_merge_by,
+                "( left:any[] right:any[] key_or_block:string|block -- merged:record )",
+                "Deck 25 pushout: combine two collections across the union of keys into { key: { left: [...], right: [...] } }.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(false, None::<&str>),
+                    lifting: LiftingMeta::new("Pushout: outer-align two collections across union of keys"),
+                    ..WordMetadata::default()
+                };
+            "GLUE" => Self::word_glue,
+                "( rec1:record rec2:record -- glued:record )",
+                "Deck 25.16 strict sheaf merge: combine two records, erroring if any overlapping key disagrees.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_idempotent(true).with_lossy(false, None::<&str>),
+                    lifting: LiftingMeta::new("Strict sheaf merge of two records; errors on overlapping key conflict"),
+                    ..WordMetadata::default()
+                };
             "BY-FIELD" => Self::word_by_field,
                 "( container:any[] field:string -- indexed:record )",
                 "Index records by field value (last wins on duplicates; falsy elements are skipped)";
@@ -699,30 +729,30 @@ impl ArrayModule {
                 "( container:any[] n:number -- groups:any[] )",
                 "Split array (or record entries) into groups of size n; the last group may be short";
             "INDEX" => Self::word_index,
-                "( items:any[] forthic:string -- indexed:record )",
-                "Bucket items by the array of string keys forthic returns per item (keys are lowercased)";
+                "( items:any[] block:block -- indexed:record )",
+                "Bucket items by the array of string keys block returns per item (keys are lowercased)";
             "KEY-OF" => Self::word_key_of,
                 "( container:any value:any -- key:any )",
                 "Find the first index (arrays) or key (records) whose element equals value; null if absent";
             "NUMBERED" => Self::word_numbered,
                 "( items:any[] -- pairs:any[] )",
-                "Pair each item with its index: [v0 v1 v2] -> [[0 v0] [1 v1] [2 v2]]. (Python's enumerate.)";
+                "Pair each item with its index: [v0 v1 v2] -> [[0 v0] [1 v1] [2 v2]].";
         });
     }
 
-    /// Push item (and optionally its key/index beneath it), run the code,
-    /// pop the result — the per-element protocol shared by the batch-2 words
+    /// Push item (and optionally its key/index beneath it), execute the block,
+    /// pop the result — the per-element protocol shared by higher-order words.
     fn run_on_item(
         context: &mut dyn InterpreterContext,
         key: Option<ForthicValue>,
         item: ForthicValue,
-        forthic: &str,
+        block: &CompiledBlock,
     ) -> Result<ForthicValue, ForthicError> {
         if let Some(key) = key {
             context.stack_push(key);
         }
         context.stack_push(item);
-        context.run(forthic)?;
+        context.execute_block(block)?;
         context.stack_pop()
     }
 
@@ -846,9 +876,9 @@ impl ArrayModule {
     /// FOREACH: ( items forthic [options] -- ? ) — run the code per element;
     /// whatever it leaves stays on the stack. Error tolerance is
     /// composition: items "'W' TRY" FOREACH-style via MAP outcomes.
-    fn word_foreach(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+    fn word_each(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let options = Self::pop_options(context);
-        let forthic = Self::pop_code(context, "FOREACH")?;
+        let block = Self::pop_block(context, "EACH")?;
         let container = context.stack_pop()?;
         let with_key = options
             .as_ref()
@@ -860,37 +890,34 @@ impl ArrayModule {
                 context.stack_push(key);
             }
             context.stack_push(item);
-            context.run(&forthic)?;
+            context.execute_block(&block)?;
         }
         Ok(())
     }
 
-    /// REDUCE: ( container initial forthic -- result ) — push initial once,
-    /// run the code per element (which must net `( acc item -- acc )`),
-    /// pop once at the end. Records reduce over their values.
+    /// REDUCE: ( container initial block -- result )
     fn word_reduce(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = Self::pop_code(context, "REDUCE")?;
+        let block = Self::pop_block(context, "REDUCE")?;
         let initial = context.stack_pop()?;
         let container = context.stack_pop()?;
 
         context.stack_push(initial);
         for (_, item) in Self::keyed_items(&container) {
             context.stack_push(item);
-            context.run(&forthic)?;
+            context.execute_block(&block)?;
         }
         let result = context.stack_pop()?;
         context.stack_push(result);
         Ok(())
     }
 
-    /// FIND: ( items forthic -- item|NULL ) — first element whose predicate
-    /// is truthy; SHORT-CIRCUITS (remaining elements never run)
+    /// FIND: ( items block -- item|NULL ) — short-circuits on first truthy element
     fn word_find(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = Self::pop_code(context, "FIND")?;
+        let block = Self::pop_block(context, "FIND")?;
         let container = context.stack_pop()?;
 
         for (_, item) in Self::keyed_items(&container) {
-            if Self::run_on_item(context, None, item.clone(), &forthic)?.is_truthy() {
+            if Self::run_on_item(context, None, item.clone(), &block)?.is_truthy() {
                 context.stack_push(item);
                 return Ok(());
             }
@@ -899,33 +926,13 @@ impl ArrayModule {
         Ok(())
     }
 
-    /// COUNT: ( items forthic -- n ) — number of elements whose predicate is
-    /// truthy (runs the code on every element)
-    fn word_count(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = Self::pop_code(context, "COUNT")?;
-        let container = context.stack_pop()?;
-
-        let mut count = 0i64;
-        for (_, item) in Self::keyed_items(&container) {
-            if Self::run_on_item(context, None, item, &forthic)?.is_truthy() {
-                count += 1;
-            }
-        }
-        context.stack_push(ForthicValue::Int(count));
-        Ok(())
-    }
-
-    /// SORT: ( container [options] -- sorted ) — stable natural_cmp sort
-    /// (NULL sorts last). The `comparator` option is a KEY FUNCTION, not a
-    /// two-argument comparator (the ts docstring's "SWAP -" example is
-    /// stale): each element is pushed, the code runs, and the popped value
-    /// is that element's sort key. Keys are computed for all elements in
-    /// input order BEFORE sorting. Non-arrays (including records) pass
-    /// through unchanged.
     fn word_sort(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let options = Self::pop_options(context);
         let container = context.stack_pop()?;
-        let comparator = options.as_ref().and_then(|o| o.get_string("comparator"));
+        let comparator = options.as_ref().and_then(|o| match o.get("comparator") {
+            Some(ForthicValue::Block(b)) => Some(b.clone()),
+            _ => None,
+        });
 
         let ForthicValue::Array(arr) = container else {
             context.stack_push(container);
@@ -938,22 +945,21 @@ impl ArrayModule {
                 items.sort_by(Self::natural_cmp);
                 items
             }
-            Some(forthic) => Self::sort_by_key(context, arr, forthic)?,
+            Some(block) => Self::sort_by_key(context, arr, &block)?,
         };
         context.stack_push(ForthicValue::Array(sorted));
         Ok(())
     }
 
-    /// SORT-BY: ( items forthic -- sorted ) — ascending by the code-produced
-    /// key; stable (ties keep input order). Non-arrays pass through.
+    /// SORT-BY: ( items block -- sorted ) — ascending by block-produced key; stable.
     fn word_sort_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = Self::pop_code(context, "SORT-BY")?;
+        let block = Self::pop_block(context, "SORT-BY")?;
         let container = context.stack_pop()?;
         let ForthicValue::Array(arr) = container else {
             context.stack_push(container);
             return Ok(());
         };
-        let sorted = Self::sort_by_key(context, arr, &forthic)?;
+        let sorted = Self::sort_by_key(context, arr, &block)?;
         context.stack_push(ForthicValue::Array(sorted));
         Ok(())
     }
@@ -962,11 +968,11 @@ impl ArrayModule {
     fn sort_by_key(
         context: &mut dyn InterpreterContext,
         items: Vec<ForthicValue>,
-        forthic: &str,
+        block: &CompiledBlock,
     ) -> Result<Vec<ForthicValue>, ForthicError> {
         let mut decorated = Vec::with_capacity(items.len());
         for item in items {
-            let key = Self::run_on_item(context, None, item.clone(), forthic)?;
+            let key = Self::run_on_item(context, None, item.clone(), block)?;
             decorated.push((key, item));
         }
         decorated.sort_by(|(ka, _), (kb, _)| Self::natural_cmp(ka, kb));
@@ -1043,31 +1049,25 @@ impl ArrayModule {
     /// current stack (no per-iteration values pushed). Fractional counts
     /// truncate; NULL count or empty code is a no-op.
     fn word_times_run(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = context.stack_pop()?;
+        let block = context.stack_pop()?;
         let num = context.stack_pop()?;
         let n = match num {
             ForthicValue::Int(i) => i,
             ForthicValue::Float(f) => f as i64,
             _ => return Ok(()),
         };
-        let ForthicValue::String(forthic) = forthic else {
+        let ForthicValue::Block(block) = block else {
             return Ok(());
         };
-        if forthic.is_empty() {
-            return Ok(());
-        }
         for _ in 0..n.max(0) {
-            context.run(&forthic)?;
+            context.execute_block(&block)?;
         }
         Ok(())
     }
 
-    /// ZIP-WITH: ( c1 c2 forthic -- result ) — combine element-wise; the
-    /// code receives ( v1 v2 -- combined ). Array mode iterates c1 (c2
-    /// shorter pads NULL, longer truncates); record mode (c2 is a record)
-    /// iterates c1's keys, missing c2 entries are NULL.
+    /// ZIP-WITH: ( c1 c2 block -- result )
     fn word_zip_with(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = Self::pop_code(context, "ZIP-WITH")?;
+        let block = Self::pop_block(context, "ZIP-WITH")?;
         let c2 = context.stack_pop()?;
         let c1 = context.stack_pop()?;
 
@@ -1077,7 +1077,7 @@ impl ArrayModule {
                 for (i, v1) in a1.iter().enumerate() {
                     context.stack_push(v1.clone());
                     context.stack_push(a2.get(i).cloned().unwrap_or(ForthicValue::Null));
-                    context.run(&forthic)?;
+                    context.execute_block(&block)?;
                     out.push(context.stack_pop()?);
                 }
                 ForthicValue::Array(out)
@@ -1087,7 +1087,7 @@ impl ArrayModule {
                 for (k, v1) in r1 {
                     context.stack_push(v1.clone());
                     context.stack_push(r2.get(k).cloned().unwrap_or(ForthicValue::Null));
-                    context.run(&forthic)?;
+                    context.execute_block(&block)?;
                     out.insert(k.clone(), context.stack_pop()?);
                 }
                 ForthicValue::Record(out)
@@ -1133,7 +1133,7 @@ impl ArrayModule {
         context: &mut dyn InterpreterContext,
         container: &ForthicValue,
         path: &[ForthicValue],
-        forthic: &str,
+        forthic: &CompiledBlock,
     ) -> Result<ForthicValue, ForthicError> {
         let (head, rest) = path.split_first().expect("non-empty path");
         match container {
@@ -1207,23 +1207,68 @@ impl ArrayModule {
 
     /// GROUP-BY: ( items forthic [options] -- grouped ) — record of
     /// key -> array of items; group keys are the code's popped results,
-    /// coerced to key strings; group order is first-encounter order
+    /// Compute fiber groups for `GROUP-BY`, `JOIN-BY`, and `MERGE-BY` from
+    /// either a field-name string or a `( ... )` block.
+    fn group_items_by_selector(
+        context: &mut dyn InterpreterContext,
+        container: &ForthicValue,
+        selector: &ForthicValue,
+        with_key: bool,
+        word: &str,
+    ) -> Result<IndexMap<String, Vec<ForthicValue>>, ForthicError> {
+        let mut groups: IndexMap<String, Vec<ForthicValue>> = IndexMap::new();
+        match selector {
+            ForthicValue::Block(block) => {
+                for (key, item) in Self::keyed_items(container) {
+                    let pushed_key = with_key.then_some(key);
+                    let group_key_val = Self::run_on_item(context, pushed_key, item.clone(), block)?;
+                    let group_key = Self::value_to_key_string(&group_key_val)?;
+                    groups.entry(group_key).or_default().push(item);
+                }
+            }
+            ForthicValue::String(field) => {
+                for (_, item) in Self::keyed_items(container) {
+                    let fv = Self::field_of(&item, field, word)?;
+                    match fv {
+                        ForthicValue::Array(keys) => {
+                            for key_val in keys {
+                                let key = Self::value_to_key_string(&key_val)?;
+                                groups.entry(key).or_default().push(item.clone());
+                            }
+                        }
+                        other => {
+                            let key = Self::value_to_key_string(&other)?;
+                            groups.entry(key).or_default().push(item);
+                        }
+                    }
+                }
+            }
+            other => {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!(
+                        "{word} requires a field name string or a ( ... ) block, got {other:?}"
+                    ),
+                    location: None,
+                    cause: None,
+                });
+            }
+        }
+        Ok(groups)
+    }
+
+    /// Unified GROUP-BY: accepts either a field name string or a `( ... )` block.
     fn word_group_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let options = Self::pop_options(context);
-        let forthic = Self::pop_code(context, "GROUP-BY")?;
+        let selector = context.stack_pop()?;
         let container = context.stack_pop()?;
         let with_key = options
             .as_ref()
             .and_then(|o| o.get_bool("with_key"))
             .unwrap_or(false);
 
-        let mut groups: IndexMap<String, Vec<ForthicValue>> = IndexMap::new();
-        for (key, item) in Self::keyed_items(&container) {
-            let pushed_key = with_key.then_some(key);
-            let group_key_val = Self::run_on_item(context, pushed_key, item.clone(), &forthic)?;
-            let group_key = Self::value_to_key_string(&group_key_val)?;
-            groups.entry(group_key).or_default().push(item);
-        }
+        let groups =
+            Self::group_items_by_selector(context, &container, &selector, with_key, "GROUP-BY")?;
         let result: IndexMap<String, ForthicValue> = groups
             .into_iter()
             .map(|(k, items)| (k, ForthicValue::Array(items)))
@@ -1232,10 +1277,143 @@ impl ArrayModule {
         Ok(())
     }
 
-    /// Field access for the -FIELD group words: a NULL element errors and a
-    /// missing field is NULL, grouping under "null" — the cross-runtime
-    /// contract (ts aligned to it in forthic-ts #39; "undefined" is not a
-    /// Forthic spelling)
+    /// Deck 25.15 INDEX-BY: unique 1-to-1 fiber; errors loudly on duplicate key collision.
+    fn word_index_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let selector = context.stack_pop()?;
+        let container = context.stack_pop()?;
+
+        let mut indexed: IndexMap<String, ForthicValue> = IndexMap::new();
+        for (_, item) in Self::keyed_items(&container) {
+            let key_val = match &selector {
+                ForthicValue::Block(block) => {
+                    Self::run_on_item(context, None, item.clone(), block)?
+                }
+                ForthicValue::String(field) => Self::field_of(&item, field, "INDEX-BY")?,
+                other => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: format!(
+                            "INDEX-BY requires a field name string or a ( ... ) block, got {other:?}"
+                        ),
+                        location: None,
+                        cause: None,
+                    });
+                }
+            };
+            let key = Self::value_to_key_string(&key_val)?;
+            if indexed.contains_key(&key) {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("INDEX-BY collision: duplicate key '{key}'"),
+                    location: None,
+                    cause: None,
+                });
+            }
+            indexed.insert(key, item);
+        }
+        context.stack_push(ForthicValue::Record(indexed));
+        Ok(())
+    }
+
+    /// Deck 25 JOIN-BY (pullback): aligns two collections on matching keys into
+    /// `{ key: { "left": [...], "right": [...] } }`.
+    fn word_join_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let selector = context.stack_pop()?;
+        let right = context.stack_pop()?;
+        let left = context.stack_pop()?;
+
+        let left_groups =
+            Self::group_items_by_selector(context, &left, &selector, false, "JOIN-BY")?;
+        let right_groups =
+            Self::group_items_by_selector(context, &right, &selector, false, "JOIN-BY")?;
+
+        let mut joined: IndexMap<String, ForthicValue> = IndexMap::new();
+        for (k, left_items) in left_groups {
+            if let Some(right_items) = right_groups.get(&k) {
+                let mut pair = IndexMap::new();
+                pair.insert("left".to_string(), ForthicValue::Array(left_items));
+                pair.insert(
+                    "right".to_string(),
+                    ForthicValue::Array(right_items.clone()),
+                );
+                joined.insert(k, ForthicValue::Record(pair));
+            }
+        }
+        context.stack_push(ForthicValue::Record(joined));
+        Ok(())
+    }
+
+    /// Deck 25 MERGE-BY (pushout): combines two collections across the union of
+    /// keys into `{ key: { "left": [...], "right": [...] } }`.
+    fn word_merge_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let selector = context.stack_pop()?;
+        let right = context.stack_pop()?;
+        let left = context.stack_pop()?;
+
+        let left_groups =
+            Self::group_items_by_selector(context, &left, &selector, false, "MERGE-BY")?;
+        let mut right_groups =
+            Self::group_items_by_selector(context, &right, &selector, false, "MERGE-BY")?;
+
+        let mut merged: IndexMap<String, ForthicValue> = IndexMap::new();
+        for (k, left_items) in left_groups {
+            let right_items = right_groups.shift_remove(&k).unwrap_or_default();
+            let mut pair = IndexMap::new();
+            pair.insert("left".to_string(), ForthicValue::Array(left_items));
+            pair.insert("right".to_string(), ForthicValue::Array(right_items));
+            merged.insert(k, ForthicValue::Record(pair));
+        }
+        for (k, right_items) in right_groups {
+            let mut pair = IndexMap::new();
+            pair.insert("left".to_string(), ForthicValue::Array(Vec::new()));
+            pair.insert("right".to_string(), ForthicValue::Array(right_items));
+            merged.insert(k, ForthicValue::Record(pair));
+        }
+        context.stack_push(ForthicValue::Record(merged));
+        Ok(())
+    }
+
+    /// Deck 25.16 GLUE (strict sheaf merge): combines two records, erroring on
+    /// any overlapping key whose values disagree.
+    fn word_glue(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let rec2 = context.stack_pop()?;
+        let rec1 = context.stack_pop()?;
+
+        let (r1, r2) = match (rec1, rec2) {
+            (ForthicValue::Record(a), ForthicValue::Record(b)) => (a, b),
+            (a, b) => {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("GLUE requires two records, got {a:?} and {b:?}"),
+                    location: None,
+                    cause: None,
+                })
+            }
+        };
+
+        let mut glued = r1;
+        for (k, v2) in r2 {
+            if let Some(v1) = glued.get(&k) {
+                if v1 != &v2 {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: format!(
+                            "GLUE conflict on overlapping key '{k}': left={v1:?}, right={v2:?}"
+                        ),
+                        location: None,
+                        cause: None,
+                    });
+                }
+            } else {
+                glued.insert(k, v2);
+            }
+        }
+        context.stack_push(ForthicValue::Record(glued));
+        Ok(())
+    }
+
+    /// Field access for field-keyed words: a NULL element errors and a missing
+    /// field is NULL, grouping under "null".
     fn field_of(
         item: &ForthicValue,
         field: &str,
@@ -1251,47 +1429,6 @@ impl ArrayModule {
             }),
             _ => Ok(ForthicValue::Null),
         }
-    }
-
-    /// GROUP-BY-FIELD: ( container field -- grouped ) — group elements by a
-    /// field's value; an ARRAY field value puts the element in EVERY named
-    /// group (multi-membership). Missing fields group under "null".
-    fn word_group_by_field(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let field = match context.stack_pop()? {
-            ForthicValue::String(s) => s,
-            other => {
-                return Err(ForthicError::InvalidOperation {
-                    forthic: String::new(),
-                    message: format!("GROUP-BY-FIELD requires a string field name, got {other:?}"),
-                    location: None,
-                    cause: None,
-                })
-            }
-        };
-        let container = context.stack_pop()?;
-
-        let mut groups: IndexMap<String, Vec<ForthicValue>> = IndexMap::new();
-        for (_, item) in Self::keyed_items(&container) {
-            let fv = Self::field_of(&item, &field, "GROUP-BY-FIELD")?;
-            match fv {
-                ForthicValue::Array(keys) => {
-                    for key_val in keys {
-                        let key = Self::value_to_key_string(&key_val)?;
-                        groups.entry(key).or_default().push(item.clone());
-                    }
-                }
-                other => {
-                    let key = Self::value_to_key_string(&other)?;
-                    groups.entry(key).or_default().push(item);
-                }
-            }
-        }
-        let result: IndexMap<String, ForthicValue> = groups
-            .into_iter()
-            .map(|(k, items)| (k, ForthicValue::Array(items)))
-            .collect();
-        context.stack_push(ForthicValue::Record(result));
-        Ok(())
     }
 
     /// BY-FIELD: ( container field -- indexed ) — record of field value ->
@@ -1455,17 +1592,27 @@ impl ArrayModule {
         Ok(())
     }
 
-    /// Pop a required Forthic-string code argument
-    fn pop_code(context: &mut dyn InterpreterContext, word: &str) -> Result<String, ForthicError> {
+    /// Pop a required static `( ... )` code block
+    fn pop_block(
+        context: &mut dyn InterpreterContext,
+        word: &str,
+    ) -> Result<CompiledBlock, ForthicError> {
         match context.stack_pop()? {
-            ForthicValue::String(s) => Ok(s),
+            ForthicValue::Block(b) => Ok(b),
             other => Err(ForthicError::InvalidOperation {
                 forthic: String::new(),
-                message: format!("{word} requires a Forthic string, got {other:?}"),
+                message: format!("{word} requires a ( ... ) code block, got {other:?}"),
                 location: None,
                 cause: None,
             }),
         }
+    }
+
+    fn pop_code(
+        context: &mut dyn InterpreterContext,
+        word: &str,
+    ) -> Result<CompiledBlock, ForthicError> {
+        Self::pop_block(context, word)
     }
 
     /// Pop a WordOptions value if one sits on top of the stack (Forthic's

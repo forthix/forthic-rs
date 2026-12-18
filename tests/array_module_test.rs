@@ -66,7 +66,7 @@ fn test_length_array() {
     let module = ArrayModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("LENGTH").unwrap();
+    let word = module.module().find_word("COUNT").unwrap();
     ctx.stack.push(ForthicValue::Array(vec![
         ForthicValue::Int(1),
         ForthicValue::Int(2),

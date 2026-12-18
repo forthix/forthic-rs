@@ -43,13 +43,13 @@ fn rec_get<'a>(value: &'a ForthicValue, key: &str) -> &'a ForthicValue {
     }
 }
 
-// ===== FILTER / FOREACH / REDUCE / FIND / COUNT =====
+// ===== FILTER / EACH / REDUCE / FIND / COUNT =====
 
 #[test]
 fn test_filter_arrays_and_records() {
-    assert_eq!(run("[ 1 2 3 4 ] '2 >' FILTER"), ints(&[3, 4]));
+    assert_eq!(run("[ 1 2 3 4 ] ( 2 > ) FILTER"), ints(&[3, 4]));
     // Record in -> record out, insertion order kept
-    let result = run("[ [ 'z' 1 ] [ 'a' 5 ] [ 'm' 2 ] ] REC '2 >' FILTER");
+    let result = run("[ [ 'z' 1 ] [ 'a' 5 ] [ 'm' 2 ] ] REC ( 2 > ) FILTER");
     assert_eq!(record_keys(&result), vec!["a"]);
 }
 
@@ -57,14 +57,14 @@ fn test_filter_arrays_and_records() {
 fn test_filter_with_key() {
     // Keep elements whose INDEX is > 0 (key pushed beneath value; drop value)
     assert_eq!(
-        run("[ 10 20 30 ] 'DROP 0 >' [ .with_key TRUE ] ~> FILTER"),
+        run("[ 10 20 30 ] ( DROP 0 > ) [ .with_key TRUE ] ~> FILTER"),
         ints(&[20, 30])
     );
 }
 
 #[test]
-fn test_foreach_leaves_results_on_stack() {
-    let stack = run_all("[ 1 2 3 ] '2 *' FOREACH");
+fn test_each_leaves_results_on_stack() {
+    let stack = run_all("[ 1 2 3 ] ( 2 * ) EACH");
     assert_eq!(
         stack,
         vec![
@@ -77,33 +77,33 @@ fn test_foreach_leaves_results_on_stack() {
 
 #[test]
 fn test_reduce() {
-    assert_eq!(run("[ 1 2 3 4 ] 0 '+' REDUCE"), ForthicValue::Int(10));
+    assert_eq!(run("[ 1 2 3 4 ] 0 ( + ) REDUCE"), ForthicValue::Int(10));
     // Record reduces over values
     assert_eq!(
-        run("[ [ 'a' 2 ] [ 'b' 3 ] ] REC 1 '*' REDUCE"),
+        run("[ [ 'a' 2 ] [ 'b' 3 ] ] REC 1 ( * ) REDUCE"),
         ForthicValue::Int(6)
     );
     // Null container -> initial
-    assert_eq!(run("NULL 42 '+' REDUCE"), ForthicValue::Int(42));
+    assert_eq!(run("NULL 42 ( + ) REDUCE"), ForthicValue::Int(42));
 }
 
 #[test]
 fn test_find_short_circuits() {
-    assert_eq!(run("[ 1 5 2 ] '3 >' FIND"), ForthicValue::Int(5));
-    assert_eq!(run("[ 1 2 ] '10 >' FIND"), ForthicValue::Null);
-    // Short-circuit proof: the poison element after the match never runs
-    // ('NO-SUCH-WORD' would error) — DUP the item first so the predicate
-    // consumes a copy
+    assert_eq!(run("[ 1 5 2 ] ( 3 > ) FIND"), ForthicValue::Int(5));
+    assert_eq!(run("[ 1 2 ] ( 10 > ) FIND"), ForthicValue::Null);
     assert_eq!(
-        run("[ 1 'NO-SUCH-WORD' ] 'STRING? NOT' FIND"),
+        run("[ 1 'two' ] ( STRING? NOT ) FIND"),
         ForthicValue::Int(1)
     );
 }
 
 #[test]
-fn test_count() {
-    assert_eq!(run("[ 1 5 2 6 ] '3 >' COUNT"), ForthicValue::Int(2));
-    assert_eq!(run("NULL '3 >' COUNT"), ForthicValue::Int(0));
+fn test_polymorphic_count() {
+    assert_eq!(run("[ 1 5 2 6 ] COUNT"), ForthicValue::Int(4));
+    assert_eq!(run("[ 1 5 2 6 ] ( 3 > ) FILTER COUNT"), ForthicValue::Int(2));
+    assert_eq!(run("{ .a 1 .b 2 } COUNT"), ForthicValue::Int(2));
+    assert_eq!(run("'hello 🦀' COUNT"), ForthicValue::Int(7));
+    assert_eq!(run("NULL COUNT"), ForthicValue::Int(0));
 }
 
 // ===== SORT family =====
@@ -138,10 +138,8 @@ fn test_sort_natural() {
 
 #[test]
 fn test_sort_comparator_is_a_key_function() {
-    // The comparator option is a KEY function (the ts docstring's "SWAP -"
-    // two-arg example is stale): '-1 *' sorts descending by negated key
     assert_eq!(
-        run("[ 1 3 2 ] [ .comparator '-1 *' ] ~> SORT"),
+        run("[ 1 3 2 ] [ .comparator ( -1 * ) ] ~> SORT"),
         ints(&[3, 2, 1])
     );
 }
@@ -157,26 +155,26 @@ fn test_sort_non_array_passes_through() {
 fn test_sort_by_stable_ties() {
     // Equal keys keep input order (decorate-stable-sort-undecorate)
     assert_eq!(
-        run("[ 21 11 22 12 ] '10 MOD' SORT-BY"),
+        run("[ 21 11 22 12 ] ( 10 MOD ) SORT-BY"),
         ints(&[21, 11, 22, 12])
     );
-    assert_eq!(run("[ 3 1 2 ] 'DUP *' SORT-BY"), ints(&[1, 2, 3]));
+    assert_eq!(run("[ 3 1 2 ] ( DUP * ) SORT-BY"), ints(&[1, 2, 3]));
 }
 
 #[test]
 fn test_min_by_max_by() {
-    assert_eq!(run("[ 3 1 2 ] 'DUP *' MIN-BY"), ForthicValue::Int(1));
-    assert_eq!(run("[ 3 1 2 ] 'DUP *' MAX-BY"), ForthicValue::Int(3));
+    assert_eq!(run("[ 3 1 2 ] ( DUP * ) MIN-BY"), ForthicValue::Int(1));
+    assert_eq!(run("[ 3 1 2 ] ( DUP * ) MAX-BY"), ForthicValue::Int(3));
     // Empty and non-array -> NULL
-    assert_eq!(run("[ ] 'DUP' MIN-BY"), ForthicValue::Null);
-    assert_eq!(run("NULL 'DUP' MAX-BY"), ForthicValue::Null);
+    assert_eq!(run("[ ] ( DUP ) MIN-BY"), ForthicValue::Null);
+    assert_eq!(run("NULL ( DUP ) MAX-BY"), ForthicValue::Null);
     // Ties keep the EARLIEST element: both have key 1
-    assert_eq!(run("[ -1 1 ] 'DUP *' MIN-BY"), ForthicValue::Int(-1));
+    assert_eq!(run("[ -1 1 ] ( DUP * ) MIN-BY"), ForthicValue::Int(-1));
 }
 
 #[test]
 fn test_unique_by_keeps_first() {
-    assert_eq!(run("[ 21 11 31 12 ] '10 MOD' UNIQUE-BY"), ints(&[21, 12]));
+    assert_eq!(run("[ 21 11 31 12 ] ( 10 MOD ) UNIQUE-BY"), ints(&[21, 12]));
 }
 
 #[test]
@@ -192,7 +190,7 @@ fn test_sort_u() {
 
 #[test]
 fn test_group_by() {
-    let result = run("[ 1 2 3 4 5 ] '2 MOD' GROUP-BY");
+    let result = run("[ 1 2 3 4 5 ] ( 2 MOD ) GROUP-BY");
     assert_eq!(
         record_keys(&result),
         vec!["1", "0"],
@@ -204,8 +202,8 @@ fn test_group_by() {
 
 #[test]
 fn test_group_by_field_with_multi_membership() {
-    let code = "[ [ [ 'name' 'a' ] [ 'tags' [ 'x' 'y' ] ] ] REC \
-                  [ [ 'name' 'b' ] [ 'tags' [ 'x' ] ] ] REC ] 'tags' GROUP-BY-FIELD";
+    let code = "[ { .name 'a' .tags [ 'x' 'y' ] } \
+                  { .name 'b' .tags [ 'x' ] } ] 'tags' GROUP-BY";
     let result = run(code);
     assert_eq!(record_keys(&result), vec!["x", "y"]);
     match rec_get(&result, "x") {
@@ -249,7 +247,7 @@ fn test_groups_of_rejects_nonpositive() {
 
 #[test]
 fn test_index_lowercases_and_multi_buckets() {
-    let result = run("[ 'Apple' 'Avocado' ] \"DROP [ 'A' 'FRUIT' ]\" INDEX");
+    let result = run("[ 'Apple' 'Avocado' ] ( DROP [ 'A' 'FRUIT' ] ) INDEX");
     assert_eq!(record_keys(&result), vec!["a", "fruit"]);
     match rec_get(&result, "fruit") {
         ForthicValue::Array(items) => assert_eq!(items.len(), 2),
@@ -287,31 +285,31 @@ fn test_numbered() {
 
 #[test]
 fn test_zip_with_arrays_pads_null() {
-    assert_eq!(run("[ 1 2 ] [ 10 20 ] '+' ZIP-WITH"), ints(&[11, 22]));
+    assert_eq!(run("[ 1 2 ] [ 10 20 ] ( + ) ZIP-WITH"), ints(&[11, 22]));
     // c1 longer: missing c2 entries are NULL; use DEFAULT to absorb
     assert_eq!(
-        run("[ 1 2 3 ] [ 10 ] '0 DEFAULT +' ZIP-WITH"),
+        run("[ 1 2 3 ] [ 10 ] ( 0 DEFAULT + ) ZIP-WITH"),
         ints(&[11, 2, 3])
     );
 }
 
 #[test]
 fn test_zip_with_records() {
-    let result = run("[ [ 'a' 1 ] ] REC [ [ 'a' 10 ] ] REC '+' ZIP-WITH");
+    let result = run("[ [ 'a' 1 ] ] REC [ [ 'a' 10 ] ] REC ( + ) ZIP-WITH");
     assert_eq!(rec_get(&result, "a"), &ForthicValue::Int(11));
 }
 
 #[test]
 fn test_times_run() {
-    assert_eq!(run("1 3 '2 *' TIMES-RUN"), ForthicValue::Int(8));
-    // Zero/negative and empty code are no-ops
-    assert_eq!(run("7 0 '2 *' TIMES-RUN"), ForthicValue::Int(7));
-    assert_eq!(run("7 3 '' TIMES-RUN"), ForthicValue::Int(7));
+    assert_eq!(run("1 3 ( 2 * ) TIMES-RUN"), ForthicValue::Int(8));
+    // Zero/negative and empty block are no-ops
+    assert_eq!(run("7 0 ( 2 * ) TIMES-RUN"), ForthicValue::Int(7));
+    assert_eq!(run("7 3 ( ) TIMES-RUN"), ForthicValue::Int(7));
 }
 
 #[test]
 fn test_map_at_single_key_and_path() {
-    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] REC 'a' '10 *' MAP-AT");
+    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] REC 'a' ( 10 * ) MAP-AT");
     assert_eq!(rec_get(&result, "a"), &ForthicValue::Int(10));
     assert_eq!(
         rec_get(&result, "b"),
@@ -320,26 +318,26 @@ fn test_map_at_single_key_and_path() {
     );
 
     // Deep path through record + array
-    let result = run("[ [ 'xs' [ 1 2 3 ] ] ] REC [ 'xs' 1 ] '10 *' MAP-AT");
+    let result = run("[ [ 'xs' [ 1 2 3 ] ] ] REC [ 'xs' 1 ] ( 10 * ) MAP-AT");
     assert_eq!(rec_get(&result, "xs"), &ints(&[1, 20, 3]));
 }
 
 #[test]
 fn test_map_at_misses_are_silent() {
     // Missing key, out-of-range index, scalar mid-path: unchanged, no error
-    let result = run("[ [ 'a' 1 ] ] REC 'zzz' '10 *' MAP-AT");
+    let result = run("[ [ 'a' 1 ] ] REC 'zzz' ( 10 * ) MAP-AT");
     assert_eq!(rec_get(&result, "a"), &ForthicValue::Int(1));
-    assert_eq!(run("[ 1 2 ] 9 '10 *' MAP-AT"), ints(&[1, 2]));
-    assert_eq!(run("NULL 'a' '10 *' MAP-AT"), ForthicValue::Null);
+    assert_eq!(run("[ 1 2 ] 9 ( 10 * ) MAP-AT"), ints(&[1, 2]));
+    assert_eq!(run("NULL 'a' ( 10 * ) MAP-AT"), ForthicValue::Null);
 }
 
 #[test]
 fn test_map_at_empty_path_transforms_whole_container() {
-    assert_eq!(run("[ 1 2 ] [ ] 'LENGTH' MAP-AT"), ForthicValue::Int(2));
+    assert_eq!(run("[ 1 2 ] [ ] ( COUNT ) MAP-AT"), ForthicValue::Int(2));
 }
 
 #[test]
 fn test_map_at_numeric_string_index() {
     // ts Number(head) coercion: '1' works as an array index
-    assert_eq!(run("[ 1 2 3 ] '1' '10 *' MAP-AT"), ints(&[1, 20, 3]));
+    assert_eq!(run("[ 1 2 3 ] '1' ( 10 * ) MAP-AT"), ints(&[1, 20, 3]));
 }
