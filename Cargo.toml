@@ -40,8 +40,9 @@ indexmap = "2"
 # Regex
 regex = "1.0"
 
-# URL encoding
+# URL encoding & synchronous HTTP for host modules (github.ISSUES, llm.ASK)
 urlencoding = "2.1"
+ureq = { version = "2", features = ["json"] }
 
 # CLI (optional, for bin)
 clap = { version = "4", features = ["derive"], optional = true }

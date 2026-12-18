@@ -7,6 +7,12 @@
 
 pub mod fs;
 pub mod git;
+pub mod github;
+pub mod llm;
 
 pub use fs::{fs_module, FsHostConfig};
 pub use git::{git_module, GitHostConfig};
+pub use github::{github_module, GithubHostConfig, GITHUB_FIXTURE_ENV};
+pub use llm::{
+    llm_module, DeterministicMockBackend, LlmBackend, LlmHostConfig, OpenAiCompatibleBackend,
+};
