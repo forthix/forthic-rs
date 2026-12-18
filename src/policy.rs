@@ -73,6 +73,72 @@ impl StackEffect {
             variadic_input: true,
         }
     }
+
+    /// Parse a standard Forthic doc stack-effect string such as
+    /// `"( container:any path:any -- value:any )"` into a structured [`StackEffect`].
+    ///
+    /// Optional bracketed arguments (e.g. `[options:WordOptions]`) are omitted
+    /// from `inputs` so static arity checking never false-positives when optional
+    /// arguments are not supplied.
+    pub fn parse_doc(effect: &str) -> Option<Self> {
+        let trimmed = effect.trim();
+        let inner = trimmed
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(trimmed)
+            .trim();
+        let (lhs, rhs) = inner.split_once("--")?;
+
+        let parse_side = |side: &str| -> (Vec<StackType>, bool) {
+            let mut types = Vec::new();
+            let mut variadic = false;
+            for tok in side.split_whitespace() {
+                // Skip optional arguments like `[options:WordOptions]`
+                if tok.starts_with('[') && tok.ends_with(']') {
+                    continue;
+                }
+                if tok == "..." || tok == "?" {
+                    variadic = true;
+                    continue;
+                }
+                let ty_str = tok.split_once(':').map(|(_, t)| t).unwrap_or(tok);
+                types.push(parse_stack_type(ty_str));
+            }
+            (types, variadic)
+        };
+
+        let (inputs, variadic_input) = parse_side(lhs);
+        let (outputs, _variadic_output) = parse_side(rhs);
+        Some(Self {
+            inputs,
+            outputs,
+            variadic_input,
+        })
+    }
+}
+
+fn parse_stack_type(raw: &str) -> StackType {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.contains('|') {
+        return StackType::Any;
+    }
+    if s.ends_with("[]") || s == "array" || s == "list" {
+        return StackType::List;
+    }
+    match s.as_str() {
+        "str" | "string" | "dot-symbol" | "dotsymbol" => StackType::Str,
+        "int" | "integer" => StackType::Int,
+        "float" => StackType::Float,
+        "bool" | "boolean" => StackType::Bool,
+        "record" | "rec" => StackType::Record,
+        "date" => StackType::Date,
+        "time" => StackType::Time,
+        "datetime" | "zoneddatetime" => StackType::DateTime,
+        "duration" => StackType::Duration,
+        "block" => StackType::Block,
+        "result" => StackType::Result,
+        _ => StackType::Any,
+    }
 }
 
 // ========================================

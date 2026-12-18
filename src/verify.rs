@@ -4,11 +4,15 @@
 //! forbidden tag rules (including the built-in lethal-trifecta guard) that a
 //! [`crate::CompiledProgram`] must satisfy before a single word executes.
 
-use crate::policy::{Capability, CapabilitySet};
+use crate::interpreter::CompiledProgram;
+use crate::module::Word;
+use crate::policy::{Capability, CapabilitySet, StackType};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Pre-flight execution policy loaded from TOML or constructed programmatically.
 ///
@@ -433,6 +437,453 @@ pub fn host_matches(requested: &str, allowed: &str) -> bool {
         }
     }
     false
+}
+
+// ========================================
+// Static Pre-Flight Verifier
+// ========================================
+
+/// Structured policy or static-analysis violation detected by [`verify`]
+/// before a single word executes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerifyViolation {
+    /// `# requires:` declared a host module not in `policy.modules`.
+    DisallowedModule {
+        module: String,
+        allowed: Vec<String>,
+        hint: String,
+    },
+    /// A word (or nested block/definition) requires a capability outside `policy.capabilities`.
+    DisallowedCapability {
+        word: String,
+        capability: Capability,
+        hint: String,
+    },
+    /// Two mutually forbidden policy tags both appear in the program.
+    ForbiddenTagPair {
+        tag_a: String,
+        tag_b: String,
+        hint: String,
+    },
+    /// Built-in lethal-trifecta guard: `untrusted:input` combined with sensitive
+    /// reads, unauthorized network egress, or `secret:read` / `net:egress` tags.
+    LethalTrifecta { reason: String, hint: String },
+    /// Static stack underflow: a word requires more stack inputs than available.
+    StackUnderflow {
+        word: String,
+        expected: usize,
+        available: usize,
+        hint: String,
+    },
+    /// Static stack type mismatch: a known stack type conflicts with a word's signature.
+    StackTypeMismatch {
+        word: String,
+        arg_index: usize,
+        expected: StackType,
+        found: StackType,
+        hint: String,
+    },
+}
+
+impl VerifyViolation {
+    /// Short 1-line description for summary headers.
+    pub fn short_reason(&self) -> String {
+        match self {
+            VerifyViolation::DisallowedModule { module, .. } => {
+                format!("disallowed module '{module}'")
+            }
+            VerifyViolation::DisallowedCapability {
+                word, capability, ..
+            } => format!(
+                "word '{word}' requires disallowed {}",
+                format_capability(capability)
+            ),
+            VerifyViolation::ForbiddenTagPair { tag_a, tag_b, .. } => {
+                format!("forbidden tag combination [{tag_a}] + [{tag_b}]")
+            }
+            VerifyViolation::LethalTrifecta { reason, .. } => {
+                format!("lethal trifecta: {reason}")
+            }
+            VerifyViolation::StackUnderflow {
+                word,
+                expected,
+                available,
+                ..
+            } => format!(
+                "stack underflow at '{word}' (needs {expected}, has {available})"
+            ),
+            VerifyViolation::StackTypeMismatch {
+                word,
+                expected,
+                found,
+                ..
+            } => format!(
+                "type mismatch at '{word}' (expected {expected:?}, found {found:?})"
+            ),
+        }
+    }
+
+    /// LLM-guiding fix hint for this violation.
+    pub fn hint(&self) -> &str {
+        match self {
+            VerifyViolation::DisallowedModule { hint, .. }
+            | VerifyViolation::DisallowedCapability { hint, .. }
+            | VerifyViolation::ForbiddenTagPair { hint, .. }
+            | VerifyViolation::LethalTrifecta { hint, .. }
+            | VerifyViolation::StackUnderflow { hint, .. }
+            | VerifyViolation::StackTypeMismatch { hint, .. } => hint,
+        }
+    }
+}
+
+impl fmt::Display for VerifyViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} — hint: {}", self.short_reason(), self.hint())
+    }
+}
+
+/// Complete pre-flight verification report returned by [`verify`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyReport {
+    pub ok: bool,
+    /// Screenshot-worthy 1-line plain-English summary (`VERIFIED: ...` or `BLOCKED: ...`).
+    pub summary: String,
+    pub requires: Vec<String>,
+    pub capabilities: CapabilitySet,
+    pub tags: BTreeSet<String>,
+    pub violations: Vec<VerifyViolation>,
+}
+
+/// Format a single [`Capability`] in concise plain English for pre-flight summaries.
+pub fn format_capability(cap: &Capability) -> String {
+    match cap {
+        Capability::FsRead(p) => format!("fs.read({})", p.display()),
+        Capability::FsWrite(p) => format!("fs.write({})", p.display()),
+        Capability::Net(host) => format!("net({host})"),
+        Capability::LlmAsk => "llm.ask".to_string(),
+        Capability::ProcessExec(cmd) => format!("exec({cmd})"),
+        Capability::Stdout => "stdout".to_string(),
+        Capability::Meta => "meta".to_string(),
+        Capability::Custom(s) => format!("custom({s})"),
+    }
+}
+
+/// Statically verify a [`CompiledProgram`] against a [`Policy`] before
+/// executing a single word.
+///
+/// Checks:
+/// 1. `# requires:` ⊆ `policy.modules`
+/// 2. Functorial capability union `V(program)` across top-level words,
+///    `DefinitionWord`s, and nested `( ... )` `CompiledBlock`s (including
+///    blocks passed to higher-order words like `MAP`, `FILTER`, `EACH`,
+///    `REDUCE`, `IF`, `WHEN`) satisfies `policy.allows_capability`
+/// 3. `policy.forbidden_tag_pairs` and built-in lethal-trifecta rules
+/// 4. Static `StackEffect` arity/underflow and gradual type checks
+pub fn verify(program: &CompiledProgram, policy: &Policy) -> VerifyReport {
+    let mut violations = Vec::new();
+
+    // 1. Check `# requires:` against `policy.modules`
+    let allowed_mods: Vec<String> = policy.modules.iter().cloned().collect();
+    for module in &program.requires {
+        if !policy.modules.contains(module) {
+            let hint = if allowed_mods.is_empty() {
+                format!(
+                    "Remove '{module}' from `# requires:` or add it to `modules = [...]` in the policy."
+                )
+            } else {
+                format!(
+                    "Allowed modules are [{}]; remove '{module}' or add it to the policy.",
+                    allowed_mods.join(", ")
+                )
+            };
+            violations.push(VerifyViolation::DisallowedModule {
+                module: module.clone(),
+                allowed: allowed_mods.clone(),
+                hint,
+            });
+        }
+    }
+
+    // 2. Collect V(program) capabilities & tags across top-level words,
+    //    nested static `( ... )` blocks, and user-defined words.
+    let mut all_caps = CapabilitySet::empty();
+    let mut all_tags = BTreeSet::new();
+    // Track the first word that introduced each capability for clear diagnostics.
+    let mut cap_origin: BTreeMap<Capability, String> = BTreeMap::new();
+
+    let mut collect_word = |w: &Arc<dyn Word>| {
+        let caps = w.capabilities();
+        for cap in caps.iter() {
+            cap_origin
+                .entry(cap.clone())
+                .or_insert_with(|| w.name().to_string());
+        }
+        all_caps.extend_from(&caps);
+        all_tags.extend(w.properties().tags);
+    };
+
+    for w in &program.words {
+        collect_word(w);
+    }
+    for def in &program.definitions {
+        let caps = def.capabilities();
+        for cap in caps.iter() {
+            cap_origin
+                .entry(cap.clone())
+                .or_insert_with(|| def.name().to_string());
+        }
+        all_caps.extend_from(&caps);
+        all_tags.extend(def.properties().tags);
+    }
+
+    // 3. Check every capability against `policy.allows_capability`
+    for cap in all_caps.iter() {
+        if !policy.allows_capability(cap) {
+            let word = cap_origin
+                .get(cap)
+                .cloned()
+                .unwrap_or_else(|| "<program>".to_string());
+            let cap_str = format_capability(cap);
+            violations.push(VerifyViolation::DisallowedCapability {
+                word: word.clone(),
+                capability: cap.clone(),
+                hint: format!(
+                    "Word '{word}' requires {cap_str}, which is outside the policy allowlist. Remove '{word}', narrow its target, or grant {cap_str} in policy."
+                ),
+            });
+        }
+    }
+
+    // 4. Check explicit `forbidden_tag_pairs`
+    for (tag_a, tag_b) in &policy.forbidden_tag_pairs {
+        if all_tags.contains(tag_a) && all_tags.contains(tag_b) {
+            violations.push(VerifyViolation::ForbiddenTagPair {
+                tag_a: tag_a.clone(),
+                tag_b: tag_b.clone(),
+                hint: format!(
+                    "Policy forbids combining [{tag_a}] and [{tag_b}] in the same pipeline. Split the workflow or remove one of the tagged words."
+                ),
+            });
+        }
+    }
+
+    // 5. Built-in lethal-trifecta guard:
+    //    `untrusted:input` combined with `secret:read`, `net:egress`,
+    //    unauthorized `FsRead`, or unauthorized `Net`.
+    if policy.enforce_lethal_trifecta && all_tags.contains("untrusted:input") {
+        if all_tags.contains("secret:read") {
+            violations.push(VerifyViolation::LethalTrifecta {
+                reason: "`untrusted:input` combined with `secret:read`".to_string(),
+                hint: "Do not read secrets in a pipeline that ingests untrusted input."
+                    .to_string(),
+            });
+        }
+        if all_tags.contains("net:egress") {
+            violations.push(VerifyViolation::LethalTrifecta {
+                reason: "`untrusted:input` combined with `net:egress`".to_string(),
+                hint: "Do not exfiltrate data via network egress in a pipeline that ingests untrusted input.".to_string(),
+            });
+        }
+        for cap in all_caps.iter() {
+            match cap {
+                Capability::FsRead(path) if !policy.allows_capability(cap) => {
+                    violations.push(VerifyViolation::LethalTrifecta {
+                        reason: format!(
+                            "`untrusted:input` combined with unauthorized fs.read({})",
+                            path.display()
+                        ),
+                        hint: "Untrusted input cannot be combined with reads outside the policy filesystem allowlist.".to_string(),
+                    });
+                }
+                Capability::Net(host) if !policy.allows_capability(cap) => {
+                    violations.push(VerifyViolation::LethalTrifecta {
+                        reason: format!(
+                            "`untrusted:input` combined with unauthorized net({host})"
+                        ),
+                        hint: "Untrusted input cannot be combined with network access outside the policy host allowlist.".to_string(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 6. Static `StackEffect` arity/underflow & gradual type check
+    check_stack_effects(&program.words, &mut violations);
+
+    // 7. Build crisp 1-line summary
+    let ok = violations.is_empty();
+    let summary = if ok {
+        format_verified_summary(&all_caps, &all_tags)
+    } else {
+        let first = violations[0].short_reason();
+        format!("BLOCKED: {} violation(s) — {first}", violations.len())
+    };
+
+    VerifyReport {
+        ok,
+        summary,
+        requires: program.requires.clone(),
+        capabilities: all_caps,
+        tags: all_tags,
+        violations,
+    }
+}
+
+fn format_verified_summary(caps: &CapabilitySet, tags: &BTreeSet<String>) -> String {
+    if caps.is_empty() && tags.is_empty() {
+        return "VERIFIED: pure (no capabilities)".to_string();
+    }
+
+    let mut parts: Vec<String> = caps.iter().map(format_capability).collect();
+    if parts.is_empty() {
+        parts.push("pure".to_string());
+    }
+    let body = parts.join(", ");
+    if tags.is_empty() {
+        format!("VERIFIED: {body}")
+    } else {
+        let tag_list: Vec<&str> = tags.iter().map(String::as_str).collect();
+        format!("VERIFIED: {body} [{}]", tag_list.join(", "))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SymItem {
+    Type(StackType),
+    ArrayMarker,
+    RecordMarker,
+}
+
+fn check_stack_effects(words: &[Arc<dyn Word>], violations: &mut Vec<VerifyViolation>) {
+    let mut stack: Vec<SymItem> = Vec::new();
+    let mut known_depth = true;
+
+    for w in words {
+        let name = w.name();
+
+        // Collection opening/closing markers
+        if name == "[" || name == "<start_array_token>" {
+            stack.push(SymItem::ArrayMarker);
+            continue;
+        }
+        if name == "{" || name == "<start_record_token>" {
+            stack.push(SymItem::RecordMarker);
+            continue;
+        }
+        if name == "]" {
+            match stack.iter().rposition(|it| *it == SymItem::ArrayMarker) {
+                Some(pos) => {
+                    stack.truncate(pos);
+                    stack.push(SymItem::Type(StackType::List));
+                }
+                None => {
+                    if known_depth {
+                        violations.push(VerifyViolation::StackUnderflow {
+                            word: "]".to_string(),
+                            expected: 1,
+                            available: 0,
+                            hint: "Unmatched ']' with no opening '[' on the stack.".to_string(),
+                        });
+                    }
+                    stack.push(SymItem::Type(StackType::List));
+                }
+            }
+            continue;
+        }
+        if name == "}" {
+            match stack.iter().rposition(|it| *it == SymItem::RecordMarker) {
+                Some(pos) => {
+                    stack.truncate(pos);
+                    stack.push(SymItem::Type(StackType::Record));
+                }
+                None => {
+                    if known_depth {
+                        violations.push(VerifyViolation::StackUnderflow {
+                            word: "}".to_string(),
+                            expected: 1,
+                            available: 0,
+                            hint: "Unmatched '}' with no opening '{' on the stack.".to_string(),
+                        });
+                    }
+                    stack.push(SymItem::Type(StackType::Record));
+                }
+            }
+            continue;
+        }
+
+        let sig = w.signature();
+
+        // Conservative fallback for words without an explicit/doc signature
+        // (e.g. user-defined DefinitionWords) or variadic inputs.
+        if sig.variadic_input
+            || (sig.inputs.is_empty() && sig.outputs.is_empty() && w.doc().is_none())
+        {
+            known_depth = false;
+            for out in &sig.outputs {
+                stack.push(SymItem::Type(*out));
+            }
+            continue;
+        }
+
+        // Count available items above the nearest open collection marker
+        let marker_floor = stack
+            .iter()
+            .rposition(|it| matches!(it, SymItem::ArrayMarker | SymItem::RecordMarker))
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        let available = stack.len() - marker_floor;
+
+        if !sig.inputs.is_empty() {
+            if known_depth && available < sig.inputs.len() {
+                let expected_desc: Vec<String> =
+                    sig.inputs.iter().map(|t| format!("{t:?}")).collect();
+                violations.push(VerifyViolation::StackUnderflow {
+                    word: name.to_string(),
+                    expected: sig.inputs.len(),
+                    available,
+                    hint: format!(
+                        "Word '{name}' expects {} stack input(s) ({}), but only {available} value(s) are available.",
+                        sig.inputs.len(),
+                        expected_desc.join(", ")
+                    ),
+                });
+                // Pop whatever is available above the marker and continue
+                stack.truncate(marker_floor);
+            } else if available >= sig.inputs.len() {
+                let start = stack.len() - sig.inputs.len();
+                let popped: Vec<SymItem> = stack.drain(start..).collect();
+                for (idx, (expected_ty, item)) in sig.inputs.iter().zip(popped.iter()).enumerate() {
+                    if let SymItem::Type(found_ty) = item {
+                        if *expected_ty != StackType::Any
+                            && *found_ty != StackType::Any
+                            && *expected_ty != *found_ty
+                        {
+                            violations.push(VerifyViolation::StackTypeMismatch {
+                                word: name.to_string(),
+                                arg_index: idx,
+                                expected: *expected_ty,
+                                found: *found_ty,
+                                hint: format!(
+                                    "Argument {} of '{name}' expects {:?}, but found {:?} on the stack.",
+                                    idx + 1,
+                                    expected_ty,
+                                    found_ty
+                                ),
+                            });
+                        }
+                    }
+                }
+            } else {
+                // !known_depth: conservatively drain available above marker
+                stack.truncate(marker_floor);
+            }
+        }
+
+        for out in &sig.outputs {
+            stack.push(SymItem::Type(*out));
+        }
+    }
 }
 
 #[cfg(test)]

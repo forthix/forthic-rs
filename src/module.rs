@@ -27,7 +27,7 @@
 use crate::errors::{CodeLocation, ForthicError};
 use crate::literals::{CompiledBlock, ForthicValue};
 use crate::policy::{
-    CapabilitySet, ExecContext, LiftingMeta, StackEffect, WordMetadata, WordProperties,
+    CapabilitySet, ExecContext, LiftingMeta, StackEffect, StackType, WordMetadata, WordProperties,
 };
 use indexmap::IndexMap;
 use std::collections::HashMap;
@@ -359,6 +359,27 @@ impl Word for PushValueWord {
         &self.name
     }
 
+    fn signature(&self) -> StackEffect {
+        let ty = match &self.value {
+            ForthicValue::Bool(_) => StackType::Bool,
+            ForthicValue::Int(_) => StackType::Int,
+            ForthicValue::Float(_) => StackType::Float,
+            ForthicValue::String(_) | ForthicValue::DotSymbol(_) => StackType::Str,
+            ForthicValue::Array(_) => StackType::List,
+            ForthicValue::Record(_) => StackType::Record,
+            ForthicValue::Date(_) => StackType::Date,
+            ForthicValue::Time(_) => StackType::Time,
+            ForthicValue::DateTime(_) => StackType::DateTime,
+            ForthicValue::Duration(_) => StackType::Duration,
+            ForthicValue::Block(_) => StackType::Block,
+            ForthicValue::Null
+            | ForthicValue::WordOptions(_)
+            | ForthicValue::StartArrayMarker
+            | ForthicValue::StartRecordMarker => StackType::Any,
+        };
+        StackEffect::new(Vec::new(), vec![ty])
+    }
+
     fn location(&self) -> Option<&CodeLocation> {
         self.location.as_ref()
     }
@@ -397,6 +418,10 @@ impl PushBlockWord {
 impl Word for PushBlockWord {
     fn name(&self) -> &str {
         "<block>"
+    }
+
+    fn signature(&self) -> StackEffect {
+        StackEffect::new(Vec::new(), vec![StackType::Block])
     }
 
     fn capabilities(&self) -> CapabilitySet {
@@ -735,12 +760,21 @@ impl ModuleWord {
             stack_effect,
             description,
         });
+        if let Some(parsed) = StackEffect::parse_doc(stack_effect) {
+            word.metadata.signature = parsed;
+        }
         word.metadata.lifting = LiftingMeta::new(description);
         word
     }
 
-    /// Attach a full [`WordMetadata`] bundle to this word.
-    pub fn with_metadata(mut self, metadata: WordMetadata) -> Self {
+    /// Attach a full [`WordMetadata`] bundle to this word, preserving a
+    /// doc-derived [`StackEffect`] when `metadata.signature` is left default.
+    pub fn with_metadata(mut self, mut metadata: WordMetadata) -> Self {
+        if metadata.signature == StackEffect::default()
+            && self.metadata.signature != StackEffect::default()
+        {
+            metadata.signature = self.metadata.signature;
+        }
         self.metadata = metadata;
         self
     }

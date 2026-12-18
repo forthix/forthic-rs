@@ -24,7 +24,8 @@ use crate::module::{
     DefinitionWord, InterpreterContext, Module, PushBlockWord, PushValueWord, Word,
 };
 use crate::policy::{
-    CapabilitySet, ExecContext, PolicyDecision, PolicyHook, TraceEvent, TraceSink, WordProperties,
+    CapabilitySet, ExecContext, PolicyDecision, PolicyHook, StackEffect, StackType, TraceEvent,
+    TraceSink, WordProperties,
 };
 use crate::tokenizer::{Token, TokenType, Tokenizer};
 use indexmap::IndexMap;
@@ -168,6 +169,10 @@ impl Word for EndArrayWord {
         "]"
     }
 
+    fn signature(&self) -> StackEffect {
+        StackEffect::variadic(vec![StackType::List])
+    }
+
     fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let mut items = Vec::new();
 
@@ -232,6 +237,10 @@ impl EndRecordWord {
 impl Word for EndRecordWord {
     fn name(&self) -> &str {
         "}"
+    }
+
+    fn signature(&self) -> StackEffect {
+        StackEffect::variadic(vec![StackType::Record])
     }
 
     fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
