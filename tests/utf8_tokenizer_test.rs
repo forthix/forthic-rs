@@ -109,10 +109,12 @@ fn test_multibyte_dot_symbol() {
 }
 
 #[test]
-fn test_multibyte_module_name() {
-    let tokens = tokenize_all("{módulo }");
-    assert_eq!(tokens[0].token_type, TokenType::StartModule);
-    assert_eq!(tokens[0].string, "módulo");
+fn test_multibyte_record_delimiters() {
+    let tokens = tokenize_all("{ .módulo 1 }");
+    assert_eq!(tokens[0].token_type, TokenType::StartRecord);
+    assert_eq!(tokens[1].token_type, TokenType::DotSymbol);
+    assert_eq!(tokens[1].string, "módulo");
+    assert_eq!(tokens[3].token_type, TokenType::EndRecord);
 }
 
 #[test]

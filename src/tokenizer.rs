@@ -12,8 +12,10 @@ pub enum TokenType {
     Comment,
     StartArray,
     EndArray,
-    StartModule,
-    EndModule,
+    StartRecord,
+    EndRecord,
+    StartBlock,
+    EndBlock,
     StartDef,
     EndDef,
     StartMemo,
@@ -89,7 +91,7 @@ impl Tokenizer {
         let line = reference_location.line;
         let column = reference_location.column;
 
-        let input_string = Self::unescape_string(&string);
+        let input_string = string;
         let chars = input_string.chars().collect();
 
         Self {
@@ -99,7 +101,7 @@ impl Tokenizer {
             input_string,
             chars,
             input_pos: 0,
-            whitespace: vec![' ', '\t', '\n', '\r', '(', ')', ','],
+            whitespace: vec![' ', '\t', '\n', '\r', ','],
             quote_chars: vec!['"', '\'', '^'],
             token_start_pos: 0,
             token_line: 0,
@@ -119,11 +121,6 @@ impl Tokenizer {
     /// Get the input string being tokenized
     pub fn get_input_string(&self) -> &str {
         &self.input_string
-    }
-
-    /// Unescape HTML entities in the input string
-    fn unescape_string(s: &str) -> String {
-        s.replace("&lt;", "<").replace("&gt;", ">")
     }
 
     fn clear_token_string(&mut self) {
@@ -245,19 +242,51 @@ impl Tokenizer {
                     self.get_token_location(),
                 ));
             } else if ch == '{' {
-                return self.transition_from_gather_module();
-            } else if ch == '}' {
                 self.token_string = ch.to_string();
                 return Ok(Token::new(
-                    TokenType::EndModule,
+                    TokenType::StartRecord,
                     ch.to_string(),
                     self.get_token_location(),
                 ));
+            } else if ch == '}' {
+                self.token_string = ch.to_string();
+                return Ok(Token::new(
+                    TokenType::EndRecord,
+                    ch.to_string(),
+                    self.get_token_location(),
+                ));
+            } else if ch == '(' {
+                self.token_string = ch.to_string();
+                return Ok(Token::new(
+                    TokenType::StartBlock,
+                    ch.to_string(),
+                    self.get_token_location(),
+                ));
+            } else if ch == ')' {
+                self.token_string = ch.to_string();
+                return Ok(Token::new(
+                    TokenType::EndBlock,
+                    ch.to_string(),
+                    self.get_token_location(),
+                ));
+            } else if ch == 'r'
+                && self
+                    .get_char_at(self.input_pos)
+                    .is_some_and(|next| self.is_quote(next))
+            {
+                let delim = self.get_char_at(self.input_pos).unwrap();
+                if self.is_triple_quote(self.input_pos, delim) {
+                    self.advance_position(3)?; // Skip over 3 opening quotes
+                    return self.transition_from_gather_triple_quote_string(delim, true);
+                } else {
+                    self.advance_position(1)?; // Skip over opening quote
+                    return self.transition_from_gather_string(delim, true);
+                }
             } else if self.is_triple_quote(self.input_pos - 1, ch) {
                 self.advance_position(2)?; // Skip over 2nd and 3rd quote chars
-                return self.transition_from_gather_triple_quote_string(ch);
+                return self.transition_from_gather_triple_quote_string(ch, false);
             } else if self.is_quote(ch) {
-                return self.transition_from_gather_string(ch);
+                return self.transition_from_gather_string(ch, false);
             } else if ch == '.' {
                 self.advance_position(-1)?; // Back up to beginning of dot symbol
                 return self.transition_from_gather_dot_symbol();
@@ -364,7 +393,7 @@ impl Tokenizer {
                     cause: None,
                 });
             }
-            if [';', '[', ']', '{', '}'].contains(&ch) {
+            if [';', '[', ']', '{', '}', '(', ')'].contains(&ch) {
                 return Err(ForthicError::InvalidWordName {
                     forthic: self.input_string.clone(),
                     note: Some(format!("Definition names can't have '{}' in them", ch)),
@@ -397,31 +426,91 @@ impl Tokenizer {
         ))
     }
 
-    fn transition_from_gather_module(&mut self) -> Result<Token, ForthicError> {
-        self.note_start_token();
-        while self.input_pos < self.chars.len() {
-            let ch = self.get_char_at(self.input_pos).unwrap();
-            self.advance_position(1)?;
+    /// Attempt to decode an escape sequence starting immediately AFTER the
+    /// leading backslash. Returns `Some(decoded)` if recognized and valid;
+    /// returns `None` (without advancing past the backslash) for unknown or
+    /// invalid escapes so the backslash is kept verbatim.
+    fn read_escape(&mut self) -> Result<Option<String>, ForthicError> {
+        let Some(esc) = self.get_char_at(self.input_pos) else {
+            return Ok(None);
+        };
 
-            if self.is_whitespace(ch) {
-                break;
-            } else if ch == '}' {
-                self.advance_position(-1)?;
-                break;
-            } else {
-                self.token_string.push(ch);
-            }
+        let simple = match esc {
+            '\\' => Some("\\"),
+            '\'' => Some("'"),
+            '"' => Some("\""),
+            '^' => Some("^"),
+            'n' => Some("\n"),
+            'r' => Some("\r"),
+            't' => Some("\t"),
+            _ => None,
+        };
+        if let Some(decoded) = simple {
+            self.advance_position(1)?;
+            return Ok(Some(decoded.to_string()));
         }
-        Ok(Token::new(
-            TokenType::StartModule,
-            self.token_string.clone(),
-            self.get_token_location(),
-        ))
+
+        if esc == 'u' {
+            if let Some(code_unit) = self.peek_hex_u32(self.input_pos + 1, 4) {
+                // High surrogate (0xD800..=0xDBFF): look ahead for paired low surrogate
+                if (0xD800..=0xDBFF).contains(&code_unit) {
+                    if self.get_char_at(self.input_pos + 5) == Some('\\')
+                        && self.get_char_at(self.input_pos + 6) == Some('u')
+                    {
+                        if let Some(low) = self.peek_hex_u32(self.input_pos + 7, 4) {
+                            if (0xDC00..=0xDFFF).contains(&low) {
+                                let scalar =
+                                    0x10000 + (((code_unit - 0xD800) << 10) | (low - 0xDC00));
+                                if let Some(ch) = char::from_u32(scalar) {
+                                    // Consume `uXXXX\uYYYY` (11 chars)
+                                    self.advance_position(11)?;
+                                    return Ok(Some(ch.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    // Lone high surrogate: preserve literal escape text
+                    return Ok(None);
+                }
+                // Lone low surrogate: preserve literal escape text
+                if (0xDC00..=0xDFFF).contains(&code_unit) {
+                    return Ok(None);
+                }
+                if let Some(ch) = char::from_u32(code_unit) {
+                    self.advance_position(5)?; // Consume `uXXXX`
+                    return Ok(Some(ch.to_string()));
+                }
+            }
+            return Ok(None);
+        }
+
+        if esc == 'U' {
+            if let Some(scalar) = self.peek_hex_u32(self.input_pos + 1, 8) {
+                if let Some(ch) = char::from_u32(scalar) {
+                    self.advance_position(9)?; // Consume `UXXXXXXXX`
+                    return Ok(Some(ch.to_string()));
+                }
+            }
+            return Ok(None);
+        }
+
+        Ok(None)
+    }
+
+    fn peek_hex_u32(&self, start: usize, len: usize) -> Option<u32> {
+        let mut val: u32 = 0;
+        for i in 0..len {
+            let ch = self.get_char_at(start + i)?;
+            let digit = ch.to_digit(16)?;
+            val = (val << 4) | digit;
+        }
+        Some(val)
     }
 
     fn transition_from_gather_triple_quote_string(
         &mut self,
         delim: char,
+        raw: bool,
     ) -> Result<Token, ForthicError> {
         self.note_start_token();
         self.string_delta = Some(StringDelta {
@@ -431,6 +520,19 @@ impl Tokenizer {
 
         while self.input_pos < self.chars.len() {
             let ch = self.get_char_at(self.input_pos).unwrap();
+
+            if !raw && ch == '\\' {
+                self.advance_position(1)?;
+                if let Some(decoded) = self.read_escape()? {
+                    self.token_string.push_str(&decoded);
+                } else {
+                    self.token_string.push('\\');
+                }
+                if let Some(ref mut delta) = self.string_delta {
+                    delta.end = self.input_pos;
+                }
+                continue;
+            }
 
             if ch == delim && self.is_triple_quote(self.input_pos, ch) {
                 // Check if this triple quote is followed by at least one more quote (greedy mode)
@@ -479,7 +581,11 @@ impl Tokenizer {
         })
     }
 
-    fn transition_from_gather_string(&mut self, delim: char) -> Result<Token, ForthicError> {
+    fn transition_from_gather_string(
+        &mut self,
+        delim: char,
+        raw: bool,
+    ) -> Result<Token, ForthicError> {
         self.note_start_token();
         self.string_delta = Some(StringDelta {
             start: self.input_pos,
@@ -490,7 +596,16 @@ impl Tokenizer {
             let ch = self.get_char_at(self.input_pos).unwrap();
             self.advance_position(1)?;
 
-            if ch == delim {
+            if !raw && ch == '\\' {
+                if let Some(decoded) = self.read_escape()? {
+                    self.token_string.push_str(&decoded);
+                } else {
+                    self.token_string.push('\\');
+                }
+                if let Some(ref mut delta) = self.string_delta {
+                    delta.end = self.input_pos;
+                }
+            } else if ch == delim {
                 self.string_delta = None;
                 return Ok(Token::new(
                     TokenType::String,
@@ -544,7 +659,7 @@ impl Tokenizer {
                         break;
                     }
                 }
-            } else if [';', '[', ']', '{', '}', '#'].contains(&ch) {
+            } else if [';', '[', ']', '{', '}', '(', ')', '#'].contains(&ch) {
                 self.advance_position(-1)?;
                 break;
             } else {
@@ -569,7 +684,7 @@ impl Tokenizer {
             if self.is_whitespace(ch) {
                 break;
             }
-            if [';', '[', ']', '{', '}', '#'].contains(&ch) {
+            if [';', '[', ']', '{', '}', '(', ')', '#'].contains(&ch) {
                 self.advance_position(-1)?;
                 break;
             }
@@ -673,10 +788,76 @@ string""""#,
     }
 
     #[test]
-    fn test_module() {
-        let tokens = tokenize_all("{ : WORD 42 ; }").unwrap();
-        assert_eq!(tokens[0].token_type, TokenType::StartModule);
-        assert!(tokens.iter().any(|t| t.token_type == TokenType::EndModule));
+    fn test_record_delimiters() {
+        let tokens = tokenize_all("{ .name 'Rino' }").unwrap();
+        assert_eq!(tokens.len(), 4);
+        assert_eq!(tokens[0].token_type, TokenType::StartRecord);
+        assert_eq!(tokens[1].token_type, TokenType::DotSymbol);
+        assert_eq!(tokens[2].token_type, TokenType::String);
+        assert_eq!(tokens[3].token_type, TokenType::EndRecord);
+    }
+
+    #[test]
+    fn test_block_delimiters_and_nesting() {
+        let tokens = tokenize_all("users ( ( 'a' GET ) ANY? ) FILTER").unwrap();
+        assert_eq!(tokens[0].token_type, TokenType::Word);
+        assert_eq!(tokens[1].token_type, TokenType::StartBlock);
+        assert_eq!(tokens[2].token_type, TokenType::StartBlock);
+        assert_eq!(tokens[5].token_type, TokenType::EndBlock);
+        assert_eq!(tokens[7].token_type, TokenType::EndBlock);
+        assert_eq!(tokens[8].token_type, TokenType::Word);
+        assert_eq!(tokens[8].string, "FILTER");
+    }
+
+    #[test]
+    fn test_no_html_entity_decoding() {
+        let tokens = tokenize_all(r#""&lt;div&gt;""#).unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].string, "&lt;div&gt;");
+    }
+
+    #[test]
+    fn test_string_and_triple_quote_escapes() {
+        // Single-quoted escapes
+        let tokens = tokenize_all(r#"'it\'s\na\\b\tc'"#).unwrap();
+        assert_eq!(tokens[0].string, "it's\na\\b\tc");
+
+        // Triple-quoted escapes (non-raw per forthic-ts #48)
+        let tokens = tokenize_all(r#""""say \"hi\"\nline2""""#).unwrap();
+        assert_eq!(tokens[0].string, "say \"hi\"\nline2");
+
+        // Unknown escapes keep their backslash verbatim
+        let tokens = tokenize_all(r"'\d+\s*'").unwrap();
+        assert_eq!(tokens[0].string, r"\d+\s*");
+    }
+
+    #[test]
+    fn test_raw_string_literals() {
+        let tokens = tokenize_all(r#"r'C:\new\tab' r"""say \"hi\"!""""#).unwrap();
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(tokens[0].token_type, TokenType::String);
+        assert_eq!(tokens[0].string, r"C:\new\tab");
+        assert_eq!(tokens[1].token_type, TokenType::String);
+        assert_eq!(tokens[1].string, r#"say \"hi\"!"#);
+    }
+
+    #[test]
+    fn test_unicode_escapes_and_surrogates() {
+        // Basic BMP \uXXXX
+        let tokens = tokenize_all(r"'\u0041\u03B1'").unwrap();
+        assert_eq!(tokens[0].string, "Aα");
+
+        // Surrogate pair \uD83D\uDE00 -> 😀
+        let tokens = tokenize_all(r"'\uD83D\uDE00'").unwrap();
+        assert_eq!(tokens[0].string, "😀");
+
+        // Lone surrogate preserved verbatim
+        let tokens = tokenize_all(r"'\uD83D'").unwrap();
+        assert_eq!(tokens[0].string, r"\uD83D");
+
+        // Long \UXXXXXXXX
+        let tokens = tokenize_all(r"'\U0001F600'").unwrap();
+        assert_eq!(tokens[0].string, "😀");
     }
 
     #[test]
