@@ -252,19 +252,19 @@ fn test_cut_extracts_a_field_per_line() {
 #[test]
 fn test_interpolate_fills_holes_from_variables() {
     assert_eq!(
-        run("'World' .name ! 'Hello ${name}!' INTERPOLATE"),
+        run("'World' .name STORE 'Hello ${name}!' INTERPOLATE"),
         s("Hello World!")
     );
     // The dot-symbol spelling works too; body whitespace trims
-    assert_eq!(run("'x' .v ! '${.v}' INTERPOLATE"), s("x"));
-    assert_eq!(run("'x' .v ! '${ v }' INTERPOLATE"), s("x"));
+    assert_eq!(run("'x' .v STORE '${.v}' INTERPOLATE"), s("x"));
+    assert_eq!(run("'x' .v STORE '${ v }' INTERPOLATE"), s("x"));
 }
 
 #[test]
 fn test_interpolate_lookup_is_read_only() {
     // A miss renders as null_text (default "") and creates nothing
     assert_eq!(run("'a ${nope} b' INTERPOLATE"), s("a  b"));
-    assert_eq!(run("NULL .v ! '<${v}>' INTERPOLATE"), s("<>"));
+    assert_eq!(run("NULL .v STORE '<${v}>' INTERPOLATE"), s("<>"));
     // null_text opt-in makes misses/NULLs visible
     assert_eq!(
         run("'<${v}>' [ .null_text 'null' ] ~> INTERPOLATE"),
@@ -277,11 +277,11 @@ fn test_interpolate_needs_the_full_hole_shape() {
     // Bare dots, braces, and dollars are literal text — only ${...} is a
     // hole (the old bare-dot and {name}@ grammars are gone)
     assert_eq!(
-        run("7 .x ! 'file.x {x} $x .x' INTERPOLATE"),
+        run("7 .x STORE 'file.x {x} $x .x' INTERPOLATE"),
         s("file.x {x} $x .x")
     );
     // \${ escapes a literal hole
-    assert_eq!(run(r"7 .x ! '\${x} = ${x}' INTERPOLATE"), s("${x} = 7"));
+    assert_eq!(run(r"7 .x STORE '\${x} = ${x}' INTERPOLATE"), s("${x} = 7"));
 }
 
 #[test]
@@ -300,18 +300,21 @@ fn test_interpolate_holes_are_names_not_expressions() {
 #[test]
 fn test_interpolate_containers_render_as_json() {
     assert_eq!(
-        run("[ [ 'a' 1 ] ] REC .rec ! '${rec}' INTERPOLATE"),
+        run("[ [ 'a' 1 ] ] REC .rec STORE '${rec}' INTERPOLATE"),
         s(r#"{"a":1}"#)
     );
     // Arrays join with the separator option
-    assert_eq!(run("[ 1 2 ] .items ! '${items}' INTERPOLATE"), s("1, 2"));
     assert_eq!(
-        run("[ 1 2 ] .items ! '${items}' [ .separator ' | ' ] ~> INTERPOLATE"),
+        run("[ 1 2 ] .items STORE '${items}' INTERPOLATE"),
+        s("1, 2")
+    );
+    assert_eq!(
+        run("[ 1 2 ] .items STORE '${items}' [ .separator ' | ' ] ~> INTERPOLATE"),
         s("1 | 2")
     );
     // json option renders any value as compact JSON
     assert_eq!(
-        run("[ 1 2 ] .items ! '${items}' [ .json TRUE ] ~> INTERPOLATE"),
+        run("[ 1 2 ] .items STORE '${items}' [ .json TRUE ] ~> INTERPOLATE"),
         s("[1,2]")
     );
 }

@@ -206,11 +206,11 @@ fn test_mean_records_give_field_wise_mean() {
     );
 }
 
-// ===== @ : read-only fetch, unknown variable errors =====
+// ===== LOAD : read-only fetch, unknown variable errors =====
 
 #[test]
 fn test_fetch_unknown_variable_is_an_error() {
-    let err = run_err(".ghost @");
+    let err = run_err(".ghost LOAD");
     assert!(
         matches!(err, ForthicError::UnknownVariable { .. }),
         "got: {err}"
@@ -220,16 +220,12 @@ fn test_fetch_unknown_variable_is_an_error() {
 
 #[test]
 fn test_fetch_does_not_create_as_a_side_effect() {
-    // ts pins this explicitly: the failed @ must not mint the variable
     let mut interp = Interpreter::standard("UTC");
-    assert!(interp.run(".ghost @").is_err());
+    assert!(interp.run(".ghost LOAD").is_err());
     assert!(interp.find_variable_value("ghost").is_none());
 }
 
 #[test]
-fn test_declared_and_stored_variables_still_read() {
-    // Declared-but-unset reads as NULL (no error)
-    assert_eq!(run("[ 'x' ] VARIABLES .x @"), ForthicValue::Null);
-    // Stored reads back; ! still get-or-creates
-    assert_eq!(run("7 .y ! .y @"), ForthicValue::Int(7));
+fn test_stored_variables_read_back() {
+    assert_eq!(run("7 .y STORE .y LOAD"), ForthicValue::Int(7));
 }

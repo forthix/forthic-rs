@@ -89,7 +89,7 @@ fn static_block_captures_lexical_vars_and_isolates_child_frame() {
 
     // Bind `.factor = 10` in outer lexical frame, then capture it in a block
     interp.store_var("factor".to_string(), ForthicValue::Int(10));
-    let program = interp.compile(r#"( .factor @ * 99 .inner ! )"#).unwrap();
+    let program = interp.compile(r#"( .factor LOAD * 99 .inner STORE )"#).unwrap();
     interp.execute_compiled(&program).unwrap();
 
     let block = match interp.stack_pop().unwrap() {
@@ -153,4 +153,54 @@ fn host_module_requires_mandatory_non_empty_prefix() {
     interp.register_host_module(m, "fs").unwrap();
     assert!(interp.compile("fs.READ").is_ok());
     assert!(interp.compile("READ").is_err());
+}
+
+#[test]
+fn store_and_load_with_reversed_arg_hints_and_print_capability() {
+    let mut interp = Interpreter::standard("UTC");
+    interp.run(r#""active" .status STORE .status LOAD"#).unwrap();
+    assert_eq!(
+        interp.stack_pop().unwrap(),
+        ForthicValue::String("active".to_string())
+    );
+
+    // Reversed arguments: `.status "active" STORE` gives a guiding hint (#67)
+    let err = interp.run(r#".status "active" STORE"#).unwrap_err();
+    assert!(
+        err.to_string().contains("STORE takes value first, then .name"),
+        "got: {err}"
+    );
+
+    // Whitespace in variable name gives a guiding hint (#67)
+    let err2 = interp.run(r#".x "hello world" STORE"#).unwrap_err();
+    assert!(
+        err2.to_string().contains("whitespace") && err2.to_string().contains(".x STORE"),
+        "got: {err2}"
+    );
+
+    // PRINT declares Capability::Stdout
+    let prog = interp.compile(r#""hi" PRINT"#).unwrap();
+    assert!(prog.capabilities().contains(&Capability::Stdout));
+}
+
+#[test]
+fn compile_time_legacy_word_hints_guide_v1_migration() {
+    let interp = Interpreter::standard("UTC");
+
+    let cases = [
+        ("VARIABLES", "STORE"),
+        ("!", "STORE"),
+        ("@", "LOAD"),
+        ("USE-MODULES", "# requires:"),
+        ("IF-RUN", "IF"),
+        ("RUN", "( ... )"),
+    ];
+    for (legacy, expected_hint) in cases {
+        let err = interp.compile(legacy).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("v1.0 hint:") && msg.contains(expected_hint),
+            "legacy word '{legacy}' should hint '{expected_hint}', got: {msg}"
+        );
+    }
 }

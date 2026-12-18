@@ -35,7 +35,7 @@ impl InterpreterContext for MockContext {
         self.vars.insert(name, value);
     }
 
-    fn stack_pop(&mut self) -> Result<ForthicValue, forthic::ForthicError> {
+    fn stack_pop_raw(&mut self) -> Result<ForthicValue, forthic::ForthicError> {
         self.stack
             .pop()
             .ok_or(forthic::ForthicError::StackUnderflow {
@@ -43,6 +43,10 @@ impl InterpreterContext for MockContext {
                 location: None,
                 cause: None,
             })
+    }
+
+    fn stack_pop(&mut self) -> Result<ForthicValue, forthic::ForthicError> {
+        self.stack_pop_raw().map(ForthicValue::unwrap_dot_symbol)
     }
 
     fn stack_peek(&self) -> Option<&ForthicValue> {
@@ -116,56 +120,27 @@ fn test_swap() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(2)));
 }
 
-// Variable Tests
+// Lexical Variable Tests (STORE / LOAD)
 
 #[test]
-fn test_variables() {
-    let module = CoreModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("VARIABLES").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::String("count".to_string()),
-        ForthicValue::String("total".to_string()),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    assert!(ctx.vars.contains_key("count"));
-    assert!(ctx.vars.contains_key("total"));
-}
-
-#[test]
-fn test_store_and_fetch() {
+fn test_store_and_load() {
     let module = CoreModule::new();
     let mut ctx = MockContext::new();
 
     // Store value
-    let store_word = module.module().find_word("!").unwrap();
+    let store_word = module.module().find_word("STORE").unwrap();
     ctx.stack.push(ForthicValue::Int(42));
-    ctx.stack.push(ForthicValue::String("count".to_string()));
+    ctx.stack
+        .push(ForthicValue::DotSymbol("count".to_string()));
     store_word.execute(&mut ctx).unwrap();
 
-    // Fetch value
-    let fetch_word = module.module().find_word("@").unwrap();
-    ctx.stack.push(ForthicValue::String("count".to_string()));
-    fetch_word.execute(&mut ctx).unwrap();
+    // Load value
+    let load_word = module.module().find_word("LOAD").unwrap();
+    ctx.stack
+        .push(ForthicValue::DotSymbol("count".to_string()));
+    load_word.execute(&mut ctx).unwrap();
 
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(42)));
-}
-
-#[test]
-fn test_store_fetch() {
-    let module = CoreModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("!@").unwrap();
-    ctx.stack.push(ForthicValue::Int(99));
-    ctx.stack.push(ForthicValue::String("value".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(99)));
-    // Verify variable was set
-    assert_eq!(ctx.vars.get("value"), Some(&ForthicValue::Int(99)));
 }
 
 #[test]
@@ -173,11 +148,10 @@ fn test_invalid_variable_name() {
     let module = CoreModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("VARIABLES").unwrap();
+    let word = module.module().find_word("STORE").unwrap();
+    ctx.stack.push(ForthicValue::Int(1));
     ctx.stack
-        .push(ForthicValue::Array(vec![ForthicValue::String(
-            "__invalid".to_string(),
-        )]));
+        .push(ForthicValue::DotSymbol("__invalid".to_string()));
 
     let result = word.execute(&mut ctx);
     assert!(result.is_err());

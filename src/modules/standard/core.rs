@@ -16,6 +16,7 @@
 use crate::errors::ForthicError;
 use crate::literals::ForthicValue;
 use crate::module::{register_words, InterpreterContext, Module};
+use crate::policy::{Capability, CapabilitySet, LiftingMeta, WordMetadata, WordProperties};
 use crate::word_options::WordOptions;
 use indexmap::IndexMap;
 
@@ -88,77 +89,14 @@ impl CoreModule {
                 "Fill ${name} holes from variables (${.name} also works; read-only — a miss renders as null_text and creates nothing). Holes are variable names, never expressions. Escape a literal with \\${. Null template stays null.";
             "PRINT" => Self::word_print,
                 "( value:any [options:WordOptions] -- )",
-                "Print value to stdout. Strings interpolate ${name} holes first; other values format with the same options. Escape a literal with \\${.";
-            "USE-MODULES" => Self::word_use_modules,
-                "( names:string[] [options:WordOptions] -- )",
-                "Import registered modules by name; entries are 'name' or ['name' 'prefix'] pairs. Option prefixed (bool) prefixes plain names with themselves.";
+                "Print value to stdout. Strings interpolate ${name} holes first; other values format with the same options. Escape a literal with \\${.",
+                WordMetadata {
+                    capabilities: CapabilitySet::singleton(Capability::Stdout),
+                    properties: WordProperties::impure(),
+                    lifting: LiftingMeta::new("Print value to stdout"),
+                    ..WordMetadata::default()
+                };
         });
-    }
-
-    /// USE-MODULES: ( names [options] -- ) — import registered modules
-    /// into the app module. Each entry is either a name string or a
-    /// `[name prefix]` pair. `[.prefixed TRUE] ~>` prefixes plain names
-    /// with themselves; an explicit pair prefix ALWAYS wins over the
-    /// option (ts contract). NULL names is a no-op; an unregistered name
-    /// errors with UnknownModule.
-    fn word_use_modules(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let options = Self::pop_word_options(context);
-        let prefixed = options
-            .as_ref()
-            .and_then(|o| o.get_bool("prefixed"))
-            .unwrap_or(false);
-        let names = context.stack_pop()?;
-        let entries = match names {
-            ForthicValue::Array(entries) => entries,
-            ForthicValue::Null => return Ok(()),
-            other => {
-                return Err(ForthicError::InvalidOperation {
-                    forthic: String::new(),
-                    message: format!("USE-MODULES requires an array of names, got {other:?}"),
-                    location: None,
-                    cause: None,
-                })
-            }
-        };
-        for entry in entries {
-            let (name, prefix) = match entry {
-                ForthicValue::String(name) => {
-                    let prefix = if prefixed {
-                        name.clone()
-                    } else {
-                        String::new()
-                    };
-                    (name, prefix)
-                }
-                ForthicValue::Array(pair) => match (pair.first(), pair.get(1)) {
-                    (Some(ForthicValue::String(n)), Some(ForthicValue::String(p)))
-                        if pair.len() == 2 =>
-                    {
-                        (n.clone(), p.clone())
-                    }
-                    _ => {
-                        return Err(ForthicError::InvalidOperation {
-                            forthic: String::new(),
-                            message: "USE-MODULES entries must be 'name' or ['name' 'prefix']"
-                                .to_string(),
-                            location: None,
-                            cause: None,
-                        })
-                    }
-                },
-                _ => {
-                    return Err(ForthicError::InvalidOperation {
-                        forthic: String::new(),
-                        message: "USE-MODULES entries must be 'name' or ['name' 'prefix']"
-                            .to_string(),
-                        location: None,
-                        cause: None,
-                    })
-                }
-            };
-            context.use_module(&name, &prefix)?;
-        }
-        Ok(())
     }
 
     /// Pop a WordOptions value if one sits on top of the stack
@@ -325,118 +263,57 @@ impl CoreModule {
 
     fn register_flow_words(module: &mut Module) {
         register_words!(module, {
-            "RUN" => Self::word_run,
-                "( forthic:string -- ? )",
-                "Run a Forthic string in the current context. Whatever the forthic produces is left on the stack.";
             "IF" => Self::word_if,
-                "( bool:boolean then_value:any else_value:any -- chosen:any )",
-                "Pure value selection: push then_value if bool is truthy, else push else_value. For lazy code execution use IF-RUN; for one-sided side effects use WHEN.";
-            "IF-RUN" => Self::word_if_run,
-                "( bool:boolean then_forthic:string else_forthic:string -- ? )",
-                "Conditional code execution: if bool is truthy run then_forthic, otherwise run else_forthic. Branches are Forthic strings.";
+                "( bool:boolean then:any|block else:any|block -- ? )",
+                "Select then if bool is truthy, else else; if the chosen branch is a ( ... ) block, execute it lazily.";
             "WHEN" => Self::word_when,
-                "( bool:boolean forthic:string -- ? )",
-                "If bool is truthy run forthic, otherwise do nothing. The forthic argument is always treated as code (executed in current context).";
-            "DEFAULT-RUN" => Self::word_default_run,
-                "( value:any forthic:string -- result:any )",
-                "Lazy default: returns value if non-empty, otherwise runs forthic and uses its result. The forthic is only evaluated when needed.";
+                "( bool:boolean block:block -- ? )",
+                "If bool is truthy execute the ( ... ) block, otherwise do nothing.";
         });
     }
 
-    fn pop_forthic(
-        context: &mut dyn InterpreterContext,
-        word: &str,
-    ) -> Result<Option<String>, ForthicError> {
-        match context.stack_pop()? {
-            ForthicValue::String(s) => Ok(Some(s)),
-            ForthicValue::Null => Ok(None),
+    /// IF: ( bool then else -- ? ) — selects `then` if truthy, else `else`.
+    /// If the chosen branch is a `ForthicValue::Block`, executes it lazily;
+    /// otherwise pushes the chosen value directly.
+    fn word_if(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let else_branch = context.stack_pop()?;
+        let then_branch = context.stack_pop()?;
+        let bool_val = context.stack_pop()?;
+        let chosen = if bool_val.is_truthy() {
+            then_branch
+        } else {
+            else_branch
+        };
+        match chosen {
+            ForthicValue::Block(block) => context.execute_block(&block),
+            other => {
+                context.stack_push(other);
+                Ok(())
+            }
+        }
+    }
+
+    /// WHEN: ( bool block -- ? ) — one-sided conditional execution of a `( ... )` block
+    fn word_when(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let block_val = context.stack_pop()?;
+        let bool_val = context.stack_pop()?;
+        match block_val {
+            ForthicValue::Block(block) => {
+                if bool_val.is_truthy() {
+                    context.execute_block(&block)?;
+                }
+                Ok(())
+            }
+            ForthicValue::Null => Ok(()),
             other => Err(ForthicError::InvalidOperation {
                 forthic: String::new(),
-                message: format!("{word} requires a Forthic string, got {other:?}"),
+                message: format!(
+                    "WHEN requires a ( ... ) code block, got {other:?} (e.g. cond ( ... ) WHEN)"
+                ),
                 location: None,
                 cause: None,
             }),
         }
-    }
-
-    /// RUN: ( forthic -- ? ) — run a Forthic string in the current context;
-    /// whatever it produces stays on the stack
-    fn word_run(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        if let Some(forthic) = Self::pop_forthic(context, "RUN")? {
-            if !forthic.is_empty() {
-                context.run(&forthic)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// IF: ( bool then_value else_value -- chosen ) — PURE VALUE SELECTION
-    /// (post-scrub ts contract: IF does not execute anything; for lazy code
-    /// execution use IF-RUN)
-    fn word_if(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let else_value = context.stack_pop()?;
-        let then_value = context.stack_pop()?;
-        let bool_val = context.stack_pop()?;
-        context.stack_push(if bool_val.is_truthy() {
-            then_value
-        } else {
-            else_value
-        });
-        Ok(())
-    }
-
-    /// IF-RUN: ( bool then_forthic else_forthic -- ? ) — conditional code
-    /// execution; both branches are Forthic strings (NULL = do nothing)
-    fn word_if_run(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let else_forthic = Self::pop_forthic(context, "IF-RUN")?;
-        let then_forthic = Self::pop_forthic(context, "IF-RUN")?;
-        let bool_val = context.stack_pop()?;
-        let branch = if bool_val.is_truthy() {
-            then_forthic
-        } else {
-            else_forthic
-        };
-        if let Some(forthic) = branch {
-            if !forthic.is_empty() {
-                context.run(&forthic)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// WHEN: ( bool forthic -- ? ) — one-sided: run the code if truthy
-    fn word_when(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = Self::pop_forthic(context, "WHEN")?;
-        let bool_val = context.stack_pop()?;
-        if bool_val.is_truthy() {
-            if let Some(forthic) = forthic {
-                if !forthic.is_empty() {
-                    context.run(&forthic)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// DEFAULT-RUN: ( value forthic -- result ) — lazy default: the forthic
-    /// only runs when value is NULL or "" (its result replaces the value)
-    fn word_default_run(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = Self::pop_forthic(context, "DEFAULT-RUN")?;
-        let value = context.stack_pop()?;
-        let is_empty = matches!(&value, ForthicValue::Null)
-            || matches!(&value, ForthicValue::String(s) if s.is_empty());
-        if is_empty {
-            if let Some(forthic) = forthic {
-                context.run(&forthic)?;
-                let result = context.stack_pop()?;
-                context.stack_push(result);
-                return Ok(());
-            }
-            context.stack_push(ForthicValue::Null);
-        } else {
-            context.stack_push(value);
-        }
-        Ok(())
     }
 
     // ===== Predicates =====
@@ -554,8 +431,8 @@ impl CoreModule {
     fn register_error_words(module: &mut Module) {
         register_words!(module, {
             "TRY" => Self::word_try,
-                "( forthic:string -- outcome:record )",
-                "Run forthic, capturing the outcome as data: {'ok': value} on success, {'error': {message, error_type}} on failure (the stack is restored on failure)";
+                "( block:block -- outcome:record )",
+                "Execute a ( ... ) block, capturing the outcome as data: {'ok': value} on success, {'error': {message, error_type}} on failure (stack restored on failure)";
             "OK?" => Self::word_ok_q,
                 "( outcome:record -- boolean:boolean )",
                 "True if outcome is an ok record (structural: has an 'ok' key)";
@@ -564,33 +441,23 @@ impl CoreModule {
                 "True if outcome is an error record (structural: has an 'error' key)";
             "UNWRAP" => Self::word_unwrap,
                 "( outcome:record -- value:any )",
-                "Extract the ok value from a TRY outcome; re-raises for an error outcome (preserving message and error_type). 'CODE' TRY UNWRAP is equivalent to CODE.";
+                "Extract the ok value from a TRY outcome; re-raises for an error outcome (preserving message and error_type). ( CODE ) TRY UNWRAP is equivalent to CODE.";
             "UNWRAP-OR" => Self::word_unwrap_or,
                 "( outcome:record default:any -- value:any )",
                 "Extract the ok value from a TRY outcome, or default if it is an error outcome";
         });
     }
 
-    /// TRY: ( forthic -- outcome )
-    ///
-    /// Runs the code, capturing the outcome as data: `{"ok": value}` on
-    /// success (value = top of stack if the run changed the stack; NULL for
-    /// no-net-effect code), `{"error": {message, error_type}}` on failure.
-    /// Transactional for the stack: on failure it is restored to its
-    /// pre-TRY state and modules left open by the failed code are unwound.
-    /// Side effects (variable writes) persist — catch_unwind semantics.
-    /// Law: `'CODE' TRY UNWRAP` ≡ `CODE`.
-    ///
-    /// For error-tolerant mapping use MAP's outcomes option
-    /// (`[.outcomes TRUE] ~> MAP`): TRY inside MAP would transactionally
-    /// restore the item MAP pushed, stranding it beneath the outcome.
+    /// TRY: ( block -- outcome )
     fn word_try(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let forthic = match context.stack_pop()? {
-            ForthicValue::String(s) => s,
+        let block = match context.stack_pop()? {
+            ForthicValue::Block(b) => b,
             other => {
                 return Err(ForthicError::InvalidOperation {
                     forthic: String::new(),
-                    message: format!("TRY requires a Forthic string, got {other:?}"),
+                    message: format!(
+                        "TRY requires a ( ... ) code block, got {other:?} (e.g. ( ... ) TRY)"
+                    ),
                     location: None,
                     cause: None,
                 })
@@ -600,7 +467,7 @@ impl CoreModule {
         let snapshot = context.stack_snapshot();
         let module_depth = context.module_stack_depth();
 
-        match context.run(&forthic) {
+        match context.execute_block(&block) {
             Ok(()) => {
                 // Payload = top of stack IF the run changed the stack at all
                 // (covers transforms like '2 *' that consume and push,
@@ -755,133 +622,126 @@ impl CoreModule {
         Ok(())
     }
 
-    // ===== Variable Operations =====
+    // ===== Lexical Variable Operations (STORE / LOAD) =====
 
     fn register_variable_words(module: &mut Module) {
         register_words!(module, {
-            "VARIABLES" => Self::word_variables,
-                "( varnames:string[] -- )",
-                "Creates variables in current module";
-            "!" => Self::word_store,
-                "( value:any varname:string -- )",
-                "Sets variable value (auto-creates the variable if undeclared)";
-            "@" => Self::word_fetch,
-                "( varname:string -- value:any )",
-                "Gets variable value (read-only; an undeclared name is an UnknownVariable error)";
-            "!@" => Self::word_store_fetch,
-                "( value:any varname:string -- value:any )",
-                "Sets variable and returns value";
+            "STORE" => Self::word_store,
+                "( value:any .name -- )",
+                "Bind value to a lexical variable (e.g. 'active' .status STORE)";
+            "LOAD" => Self::word_load,
+                "( .name -- value:any )",
+                "Read a lexical variable onto the stack (read-only; errors if unset)";
         });
     }
 
-    fn word_variables(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let val = context.stack_pop()?;
-
-        if let ForthicValue::Array(varnames) = val {
-            for varname_val in varnames {
-                if let ForthicValue::String(varname) = varname_val {
-                    // Validate variable name - no __ prefix allowed
-                    if varname.starts_with("__") {
-                        return Err(ForthicError::InvalidVariableName {
-                            forthic: "".to_string(),
-                            varname,
-                            location: None,
-                            cause: None,
-                        });
-                    }
-                    if context.find_variable_value(&varname).is_none() {
-                        context.store_var(varname, ForthicValue::Null);
-                    }
-                }
-            }
-        }
-
-        Ok(())
+    fn is_valid_var_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.chars().count() <= 64
+            && !name.starts_with("__")
+            && !name.chars().any(char::is_whitespace)
     }
 
+    /// STORE: ( value .name -- ) — binds `.name` in the active lexical frame.
+    /// Validates variable names (forthic-ts #67) and gives a one-line reversed-arg
+    /// fix hint when value and name are swapped (e.g. `.status "active" STORE`).
     fn word_store(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let varname_val = context.stack_pop()?;
-        let value = context.stack_pop()?;
+        let raw_name = context.stack_pop_raw()?;
+        let raw_value = context.stack_pop_raw()?;
 
-        if let ForthicValue::String(varname) = varname_val {
-            // Validate variable name - no __ prefix allowed
-            if varname.starts_with("__") {
-                return Err(ForthicError::InvalidVariableName {
-                    forthic: "".to_string(),
-                    varname,
-                    location: None,
-                    cause: None,
-                });
-            }
-
-            context.store_var(varname, value);
-        }
-
-        Ok(())
-    }
-
-    /// @: ( varname -- value ) — READ-ONLY fetch across the module stack.
-    /// An undeclared variable is an UnknownVariable ERROR, and the miss
-    /// creates nothing (ts pins both: @ must not mint variables). Only !
-    /// and !@ get-or-create. Declared-but-unset variables read as NULL.
-    fn word_fetch(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let varname_val = context.stack_pop()?;
-
-        if let ForthicValue::String(varname) = varname_val {
-            // Validate variable name - no __ prefix allowed
-            if varname.starts_with("__") {
-                return Err(ForthicError::InvalidVariableName {
-                    forthic: "".to_string(),
-                    varname,
-                    location: None,
-                    cause: None,
-                });
-            }
-
-            match context.find_variable_value(&varname) {
-                Some(value) => {
-                    context.stack_push(value);
-                    Ok(())
+        let varname = match &raw_name {
+            ForthicValue::DotSymbol(s) | ForthicValue::String(s) if Self::is_valid_var_name(s) => {
+                // Catch `.name "value" STORE` when the lower item is a DotSymbol and top is a plain String
+                if matches!(raw_name, ForthicValue::String(_))
+                    && matches!(raw_value, ForthicValue::DotSymbol(_))
+                {
+                    let intended_name = raw_value.as_string().unwrap_or("name");
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: format!(
+                            "STORE takes value first, then .name; got .{intended_name} below string (hint: \"{s}\" .{intended_name} STORE)"
+                        ),
+                        location: None,
+                        cause: None,
+                    });
                 }
-                None => Err(ForthicError::UnknownVariable {
-                    forthic: "".to_string(),
-                    varname,
-                    location: None,
-                    cause: None,
-                }),
+                s.clone()
             }
-        } else {
-            // ts treats a non-string operand as a Variable object; rs has
-            // no such value type — documented divergence
-            context.stack_push(ForthicValue::Null);
-            Ok(())
-        }
-    }
-
-    fn word_store_fetch(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let varname_val = context.stack_pop()?;
-        let value = context.stack_pop()?;
-
-        if let ForthicValue::String(varname) = varname_val {
-            // Validate variable name - no __ prefix allowed
-            if varname.starts_with("__") {
+            ForthicValue::DotSymbol(s) | ForthicValue::String(s) if s.starts_with("__") => {
                 return Err(ForthicError::InvalidVariableName {
-                    forthic: "".to_string(),
-                    varname,
+                    forthic: String::new(),
+                    varname: s.clone(),
                     location: None,
                     cause: None,
                 });
             }
+            other => {
+                let desc = match other {
+                    ForthicValue::String(s) | ForthicValue::DotSymbol(s) => {
+                        if s.is_empty() {
+                            "an empty string".to_string()
+                        } else if s.chars().any(char::is_whitespace) {
+                            format!("a string with whitespace ({} chars)", s.chars().count())
+                        } else {
+                            format!("a string over 64 chars ({} chars)", s.chars().count())
+                        }
+                    }
+                    _ => format!("{other:?}"),
+                };
+                let hint = match &raw_value {
+                    ForthicValue::DotSymbol(n) | ForthicValue::String(n)
+                        if Self::is_valid_var_name(n) =>
+                    {
+                        format!(" STORE takes value first, then .name: <value> .{n} STORE")
+                    }
+                    _ => " STORE takes value first, then .name: <value> .name STORE".to_string(),
+                };
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("STORE needs a variable name on top; got {desc}.{hint}"),
+                    location: None,
+                    cause: None,
+                });
+            }
+        };
 
-            context.store_var(varname, value.clone());
-
-            // Push value back
-            context.stack_push(value);
-        } else {
-            context.stack_push(value);
-        }
-
+        context.store_var(varname, raw_value.unwrap_dot_symbol());
         Ok(())
+    }
+
+    /// LOAD: ( .name -- value ) — read-only lookup across lexical frames.
+    fn word_load(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let varname_val = context.stack_pop()?;
+        match varname_val {
+            ForthicValue::String(varname) => {
+                if varname.starts_with("__") {
+                    return Err(ForthicError::InvalidVariableName {
+                        forthic: String::new(),
+                        varname,
+                        location: None,
+                        cause: None,
+                    });
+                }
+                match context.find_variable_value(&varname) {
+                    Some(value) => {
+                        context.stack_push(value);
+                        Ok(())
+                    }
+                    None => Err(ForthicError::UnknownVariable {
+                        forthic: String::new(),
+                        varname,
+                        location: None,
+                        cause: None,
+                    }),
+                }
+            }
+            other => Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: format!("LOAD requires a variable name (.name), got {other:?}"),
+                location: None,
+                cause: None,
+            }),
+        }
     }
 
     // ===== Control Flow Operations =====
@@ -994,23 +854,26 @@ mod tests {
 
     #[test]
     fn test_holes_are_explicit() {
-        assert_eq!(interpolate("7 .x !", "x is ${x}"), "x is 7");
+        assert_eq!(interpolate("7 .x STORE", "x is ${x}"), "x is 7");
         // The dot-symbol spelling works too; body whitespace trims
-        assert_eq!(interpolate("7 .x !", "${.x} leads"), "7 leads");
-        assert_eq!(interpolate("7 .x !", "${ x } spaced"), "7 spaced");
+        assert_eq!(interpolate("7 .x STORE", "${.x} leads"), "7 leads");
+        assert_eq!(interpolate("7 .x STORE", "${ x } spaced"), "7 spaced");
         // No hole without the full ${...} shape — bare dots and braces
         // are literal text
-        assert_eq!(interpolate("7 .x !", "file.x {x} $x"), "file.x {x} $x");
+        assert_eq!(
+            interpolate("7 .x STORE", "file.x {x} $x"),
+            "file.x {x} $x"
+        );
     }
 
     #[test]
     fn test_escaped_holes_stay_literal() {
         assert_eq!(
-            interpolate("7 .x !", r"literal \${x} here"),
+            interpolate("7 .x STORE", r"literal \${x} here"),
             "literal ${x} here"
         );
         // The escape survives adjacent real holes
-        assert_eq!(interpolate("7 .x !", r"\${x} ${x}"), "${x} 7");
+        assert_eq!(interpolate("7 .x STORE", r"\${x} ${x}"), "${x} 7");
     }
 
     #[test]
@@ -1044,7 +907,7 @@ mod tests {
     #[test]
     fn test_value_rendering_options() {
         let mut interp = Interpreter::standard("UTC");
-        interp.run("[ 1 NULL 3 ] .items !").unwrap();
+        interp.run("[ 1 NULL 3 ] .items STORE").unwrap();
 
         let rendered =
             CoreModule::interpolate_string(&mut interp, "items: ${items}", &opts()).unwrap();
@@ -1075,7 +938,7 @@ mod tests {
     #[test]
     fn test_records_render_as_json() {
         assert_eq!(
-            interpolate("[ [ 'a' 1 ] ] REC .rec !", "rec: ${rec}"),
+            interpolate("[ [ 'a' 1 ] ] REC .rec STORE", "rec: ${rec}"),
             r#"rec: {"a":1}"#
         );
     }

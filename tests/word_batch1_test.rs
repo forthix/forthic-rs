@@ -18,33 +18,19 @@ fn b(v: bool) -> ForthicValue {
     ForthicValue::Bool(v)
 }
 
-// ===== RUN =====
+// ===== IF / WHEN (v1.0 static blocks) =====
 
 #[test]
-fn test_run_executes_in_current_context() {
-    assert_eq!(run("'40 2 +' RUN"), ForthicValue::Int(42));
-    // Shares interpreter scope
-    assert_eq!(run("7 .x ! '.x @' RUN"), ForthicValue::Int(7));
-}
-
-#[test]
-fn test_run_null_and_empty_are_noops() {
-    let mut interp = Interpreter::standard("UTC");
-    interp.run("1 NULL RUN '' RUN").unwrap();
-    assert_eq!(interp.get_stack().items(), &[ForthicValue::Int(1)]);
-}
-
-// ===== IF / IF-RUN / WHEN =====
-
-#[test]
-fn test_if_is_pure_value_selection() {
+fn test_if_selects_values_or_executes_blocks_lazily() {
     assert_eq!(run("TRUE 1 2 IF"), ForthicValue::Int(1));
     assert_eq!(run("FALSE 1 2 IF"), ForthicValue::Int(2));
-    // The post-scrub contract: IF does NOT execute — strings stay strings
+    // Strings stay strings; blocks execute lazily
     assert_eq!(
         run("TRUE '1 +' 'x' IF"),
         ForthicValue::String("1 +".to_string())
     );
+    assert_eq!(run("TRUE ( 40 2 + ) ( 0 ) IF"), ForthicValue::Int(42));
+    assert_eq!(run("FALSE ( 40 2 + ) ( 0 ) IF"), ForthicValue::Int(0));
 }
 
 #[test]
@@ -57,33 +43,9 @@ fn test_if_uses_js_truthiness() {
 }
 
 #[test]
-fn test_if_run_executes_the_chosen_branch() {
-    assert_eq!(run("TRUE '40 2 +' '0' IF-RUN"), ForthicValue::Int(42));
-    assert_eq!(run("FALSE '40 2 +' '0' IF-RUN"), ForthicValue::Int(0));
-}
-
-#[test]
-fn test_if_run_null_branch_is_noop() {
-    let mut interp = Interpreter::standard("UTC");
-    interp.run("9 FALSE '1' NULL IF-RUN").unwrap();
-    assert_eq!(interp.get_stack().items(), &[ForthicValue::Int(9)]);
-}
-
-#[test]
-fn test_when_runs_only_on_truthy() {
-    assert_eq!(run("1 TRUE '10 *' WHEN"), ForthicValue::Int(10));
-    assert_eq!(run("1 FALSE '10 *' WHEN"), ForthicValue::Int(1));
-}
-
-// ===== DEFAULT-RUN =====
-
-#[test]
-fn test_default_run_is_lazy() {
-    // Non-empty value: forthic never runs
-    assert_eq!(run("5 'NO-SUCH-WORD' DEFAULT-RUN"), ForthicValue::Int(5));
-    // NULL and "" trigger the default computation
-    assert_eq!(run("NULL '40 2 +' DEFAULT-RUN"), ForthicValue::Int(42));
-    assert_eq!(run("'' '40 2 +' DEFAULT-RUN"), ForthicValue::Int(42));
+fn test_when_runs_block_only_on_truthy() {
+    assert_eq!(run("1 TRUE ( 10 * ) WHEN"), ForthicValue::Int(10));
+    assert_eq!(run("1 FALSE ( 10 * ) WHEN"), ForthicValue::Int(1));
 }
 
 // ===== Predicates =====

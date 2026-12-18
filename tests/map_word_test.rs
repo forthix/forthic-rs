@@ -164,7 +164,7 @@ fn test_nested_map() {
 fn test_map_code_can_use_variables() {
     // The mapped code runs in the same interpreter scope
     assert_eq!(
-        run("100 .base ! [ 1 2 ] '.base @ +' MAP"),
+        run("100 .base STORE [ 1 2 ] '.base LOAD +' MAP"),
         ints(&[101, 102])
     );
 }

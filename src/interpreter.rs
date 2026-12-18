@@ -57,6 +57,46 @@ pub fn parse_requires(code: &str) -> Vec<String> {
     requires
 }
 
+/// Concise LLM-guiding hint when a cut or renamed legacy `forthic-ts` v0 word
+/// is encountered during `compile()` or `run()`.
+pub fn legacy_word_hint(name: &str) -> Option<&'static str> {
+    match name {
+        "VARIABLES" | "!" | "!@" => {
+            Some("use 'value .name STORE' (lexical variables need no declaration)")
+        }
+        "@" => Some("use '.name LOAD'"),
+        "USE-MODULES" | "MODULE" | "END-MODULE" | "APP-MODULE" => {
+            Some("use static '# requires: mod1, mod2' headers with prefixed module.WORD calls")
+        }
+        "IF-RUN" => Some("use 'cond ( then ) ( else ) IF'"),
+        "DEFAULT-RUN" => Some("use 'DEFAULT' or 'IF' with a ( ... ) block"),
+        "RUN" => Some("runtime string RUN is removed in v1.0; use static ( ... ) blocks"),
+        "REC@" | "JQ@" => Some("use 'GET' (container path -- value)"),
+        "<REC!" | "JQ!" => Some("use 'SET' (container path value -- container)"),
+        "DELETE" | "JQ-DEL" => Some("use 'DEL' (container path -- container)"),
+        "LENGTH" | "STR-LENGTH" => Some("use polymorphic 'COUNT'"),
+        "FOREACH" => Some("use 'EACH'"),
+        "GROUP-BY-FIELD" => Some("use unified 'GROUP-BY' (accepts field name or block)"),
+        "ANY" => Some("use 'ANY?'"),
+        "ALL" => Some("use 'ALL?'"),
+        ">JSON" => Some("use 'TO-JSON'"),
+        "JSON>" => Some("use 'FROM-JSON'"),
+        ">STR" => Some("use 'TO-STRING'"),
+        ">INT" => Some("use 'TO-INT'"),
+        ">FLOAT" => Some("use 'TO-FLOAT'"),
+        ">DATE" => Some("use 'TO-DATE'"),
+        ">TIME" => Some("use 'TO-TIME'"),
+        "DATE>STR" => Some("use 'DATE-TO-STRING'"),
+        "TIME>STR" => Some("use 'TIME-TO-STRING'"),
+        "STRIP" => Some("use 'TRIM'"),
+        "GREP" | "GREP-V" | "SED" | "CUT" => {
+            Some("use 'FILTER', 'RE-MATCH?', 'RE-REPLACE', or 'SPLIT'")
+        }
+        "/N" | "/T" => Some("use string escapes '\\n' or '\\t' (or 'LINES'/'UNLINES')"),
+        _ => None,
+    }
+}
+
 /// Statically compiled Forthic program produced by [`Interpreter::compile`].
 ///
 /// Can be inspected by `fxsh verify` (capabilities, properties, tags, `# requires:`)
@@ -67,6 +107,17 @@ pub struct CompiledProgram {
     pub definitions: Vec<Arc<DefinitionWord>>,
     pub words: Vec<Arc<dyn Word>>,
     pub locations: Vec<Option<CodeLocation>>,
+}
+
+impl std::fmt::Debug for CompiledProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.words.iter().map(|w| w.name()).collect();
+        f.debug_struct("CompiledProgram")
+            .field("requires", &self.requires)
+            .field("definitions", &self.definitions.len())
+            .field("words", &names)
+            .finish()
+    }
 }
 
 impl CompiledProgram {
@@ -918,9 +969,13 @@ impl Interpreter {
         }
 
         // 3. Throw error if still not found
+        let word_display = match legacy_word_hint(name) {
+            Some(hint) => format!("{name} (v1.0 hint: {hint})"),
+            None => name.to_string(),
+        };
         Err(ForthicError::UnknownWord {
             forthic: String::new(),
-            word: name.to_string(),
+            word: word_display,
             location: None,
             cause: None,
         })
