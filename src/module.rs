@@ -178,6 +178,10 @@ pub trait InterpreterContext {
     fn exec_context(&self) -> Option<&ExecContext> {
         None
     }
+
+    /// Attach an optional detail string to the [`crate::policy::TraceEvent`]
+    /// emitted when the current word finishes (e.g. planned write in `dry_run`).
+    fn record_trace_detail(&mut self, _detail: String) {}
 }
 
 /// Word error handler trait - handles errors during word execution

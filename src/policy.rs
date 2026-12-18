@@ -506,6 +506,9 @@ pub struct TraceEvent {
     pub tags: BTreeSet<String>,
     pub dropped_state: Option<String>,
     pub dry_run: bool,
+    /// Optional human-readable detail recorded by the word (e.g. planned write in `dry_run`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Observer sink for structured execution traces / Per-Run Receipts.

@@ -478,6 +478,9 @@ pub struct Interpreter {
     /// Optional trace sink for Per-Run Receipts (None = zero-overhead no-op)
     trace_sink: Option<Arc<dyn TraceSink>>,
 
+    /// Pending human-readable detail attached by the currently executing word
+    pending_trace_detail: Option<String>,
+
     /// Lexical `.vars` frame stack (root frame at index 0; child frames pushed
     /// on `( ... )` block execution and popped on exit).
     lexical_frames: Vec<IndexMap<String, ForthicValue>>,
@@ -516,6 +519,7 @@ impl Interpreter {
             exec_context: ExecContext::new(),
             policy_hook: None,
             trace_sink: None,
+            pending_trace_detail: None,
             lexical_frames: vec![IndexMap::new()],
             block_stack: Vec::new(),
         };
@@ -849,6 +853,7 @@ impl Interpreter {
 
     /// Post-word observer emitting a [`TraceEvent`] when a [`TraceSink`] is attached.
     pub(crate) fn after_word_execute(&mut self, word: &dyn Word, step: Option<usize>) {
+        let detail = self.pending_trace_detail.take();
         if let Some(sink) = self.trace_sink.clone() {
             let props = word.properties();
             sink.record(TraceEvent {
@@ -858,6 +863,7 @@ impl Interpreter {
                 tags: props.tags,
                 dropped_state: props.dropped_state,
                 dry_run: self.exec_context.dry_run,
+                detail,
             });
         }
     }
@@ -1720,6 +1726,10 @@ impl InterpreterContext for Interpreter {
 
     fn exec_context(&self) -> Option<&ExecContext> {
         Some(&self.exec_context)
+    }
+
+    fn record_trace_detail(&mut self, detail: String) {
+        self.pending_trace_detail = Some(detail);
     }
 
     fn stack_pop(&mut self) -> Result<ForthicValue, ForthicError> {
