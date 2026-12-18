@@ -123,8 +123,12 @@ fn serialize_at(value: &ForthicValue, path: &str) -> Result<Value, SerializerErr
             // seconds, minimal 3/6/9 digits otherwise
             "plain_time_value": { "iso8601_time": t.format("%H:%M:%S%.f").to_string() }
         })),
+        ForthicValue::DotSymbol(s) => Ok(json!({ "string_value": s })),
+        ForthicValue::Duration(_) => Err(unsupported("Duration", path)),
+        ForthicValue::Block(_) => Err(unsupported("Block", path)),
         ForthicValue::WordOptions(_) => Err(unsupported("WordOptions", path)),
         ForthicValue::StartArrayMarker => Err(unsupported("StartArrayMarker", path)),
+        ForthicValue::StartRecordMarker => Err(unsupported("StartRecordMarker", path)),
     }
 }
 

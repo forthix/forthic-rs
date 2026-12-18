@@ -69,6 +69,11 @@ pub(crate) use register_words;
 pub trait InterpreterContext {
     fn stack_push(&mut self, value: ForthicValue);
     fn stack_pop(&mut self) -> Result<ForthicValue, ForthicError>;
+    /// Pop the raw stack value without unwrapping `DotSymbol` to `String`.
+    /// Used by record-literal closing (`}`) and `STORE`/`LOAD`.
+    fn stack_pop_raw(&mut self) -> Result<ForthicValue, ForthicError> {
+        self.stack_pop()
+    }
     fn stack_peek(&self) -> Option<&ForthicValue>;
     fn cur_module(&self) -> &Module;
     fn cur_module_mut(&mut self) -> &mut Module;

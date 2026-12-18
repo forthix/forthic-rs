@@ -132,13 +132,33 @@ impl Word for EndArrayWord {
     fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let mut items = Vec::new();
 
-        // Pop items until we find START_ARRAY marker
+        // Pop raw items until we find START_ARRAY marker
         loop {
-            let item = context.stack_pop()?;
-            if matches!(item, ForthicValue::StartArrayMarker) {
-                break;
+            let item = match context.stack_pop_raw() {
+                Ok(v) => v,
+                Err(ForthicError::StackUnderflow { .. }) => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: "Unmatched ']' (no matching '[')".to_string(),
+                        location: None,
+                        cause: None,
+                    });
+                }
+                Err(e) => return Err(e),
+            };
+            match item {
+                ForthicValue::StartArrayMarker => break,
+                ForthicValue::StartRecordMarker => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: "Mismatched collection delimiter: expected '}', found ']'"
+                            .to_string(),
+                        location: None,
+                        cause: None,
+                    });
+                }
+                other => items.push(other.unwrap_dot_symbol()),
             }
-            items.push(item);
         }
 
         // Reverse to get correct order
@@ -146,6 +166,103 @@ impl Word for EndArrayWord {
 
         // Push as array
         context.stack_push(ForthicValue::Array(items));
+        Ok(())
+    }
+}
+
+/// EndRecordWord - Collects strictly alternating `.key value` pairs into a Record
+///
+/// Pops raw items from the stack until a START_RECORD marker is found,
+/// validates that every key is a `DotSymbol` with a paired value, and pushes
+/// a `ForthicValue::Record`.
+#[derive(Debug, Clone)]
+pub struct EndRecordWord;
+
+impl Default for EndRecordWord {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EndRecordWord {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Word for EndRecordWord {
+    fn name(&self) -> &str {
+        "}"
+    }
+
+    fn execute(&self, context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let mut raw_items = Vec::new();
+
+        loop {
+            let item = match context.stack_pop_raw() {
+                Ok(v) => v,
+                Err(ForthicError::StackUnderflow { .. }) => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: "Unmatched '}' (no matching '{')".to_string(),
+                        location: None,
+                        cause: None,
+                    });
+                }
+                Err(e) => return Err(e),
+            };
+            match item {
+                ForthicValue::StartRecordMarker => break,
+                ForthicValue::StartArrayMarker => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: "Mismatched collection delimiter: expected ']', found '}'"
+                            .to_string(),
+                        location: None,
+                        cause: None,
+                    });
+                }
+                other => raw_items.push(other),
+            }
+        }
+
+        raw_items.reverse();
+
+        let mut map = indexmap::IndexMap::new();
+        let mut iter = raw_items.into_iter();
+        while let Some(key_item) = iter.next() {
+            let key = match key_item {
+                ForthicValue::DotSymbol(k) => k,
+                other => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: format!(
+                            "Record literal key must be a .dot-symbol, got {other:?} (if a word inside '{{ ... }}' consumed the preceding .key, compute its value before or without touching the key)"
+                        ),
+                        location: None,
+                        cause: None,
+                    });
+                }
+            };
+
+            let value = match iter.next() {
+                Some(v) => v.unwrap_dot_symbol(),
+                None => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: format!(
+                            "Record literal key '.{key}' is missing a value (every key in '{{ ... }}' requires a value)"
+                        ),
+                        location: None,
+                        cause: None,
+                    });
+                }
+            };
+
+            map.insert(key, value);
+        }
+
+        context.stack_push(ForthicValue::Record(map));
         Ok(())
     }
 }
@@ -189,10 +306,10 @@ impl Stack {
         self.items.push(value);
     }
 
-    /// Pop a value from the stack
+    /// Pop a raw value from the stack (preserving `ForthicValue::DotSymbol`).
     ///
     /// Returns an error if the stack is empty.
-    pub fn pop(&mut self) -> Result<ForthicValue, ForthicError> {
+    pub fn pop_raw(&mut self) -> Result<ForthicValue, ForthicError> {
         self.items
             .pop()
             .ok_or_else(|| ForthicError::StackUnderflow {
@@ -200,6 +317,13 @@ impl Stack {
                 location: None,
                 cause: None,
             })
+    }
+
+    /// Pop a value from the stack, unwrapping `DotSymbol` to `String`.
+    ///
+    /// Returns an error if the stack is empty.
+    pub fn pop(&mut self) -> Result<ForthicValue, ForthicError> {
+        self.pop_raw().map(ForthicValue::unwrap_dot_symbol)
     }
 
     /// Peek at the top value without removing it
@@ -735,8 +859,8 @@ impl Interpreter {
             TokenType::Comment => self.handle_comment_token(token),
             TokenType::StartArray => self.handle_start_array_token(token),
             TokenType::EndArray => self.handle_end_array_token(token),
-            TokenType::StartRecord => self.handle_start_module_token(token),
-            TokenType::EndRecord => self.handle_end_module_token(token),
+            TokenType::StartRecord => self.handle_start_record_token(token),
+            TokenType::EndRecord => self.handle_end_record_token(token),
             TokenType::StartBlock | TokenType::EndBlock => Ok(()),
             TokenType::StartDef => self.handle_start_definition_token(token),
             TokenType::StartMemo => self.handle_start_memo_token(token),
@@ -760,7 +884,7 @@ impl Interpreter {
     fn handle_dot_symbol_token(&mut self, token: Token) -> Result<(), ForthicError> {
         let word = PushValueWord::new(
             "<dot-symbol>".to_string(),
-            ForthicValue::String(token.string.clone()),
+            ForthicValue::DotSymbol(token.string.clone()),
         );
         self.handle_word(Arc::new(word), Some(token.location))
     }
@@ -777,6 +901,21 @@ impl Interpreter {
     /// Handle end array tokens ]
     fn handle_end_array_token(&mut self, token: Token) -> Result<(), ForthicError> {
         let word = Arc::new(EndArrayWord::new());
+        self.handle_word(word, Some(token.location))
+    }
+
+    /// Handle start record tokens {
+    fn handle_start_record_token(&mut self, token: Token) -> Result<(), ForthicError> {
+        let word = PushValueWord::new(
+            "<start_record_token>".to_string(),
+            ForthicValue::StartRecordMarker,
+        );
+        self.handle_word(Arc::new(word), Some(token.location))
+    }
+
+    /// Handle end record tokens }
+    fn handle_end_record_token(&mut self, token: Token) -> Result<(), ForthicError> {
+        let word = Arc::new(EndRecordWord::new());
         self.handle_word(word, Some(token.location))
     }
 
@@ -1194,6 +1333,10 @@ impl InterpreterContext for Interpreter {
 
     fn stack_pop(&mut self) -> Result<ForthicValue, ForthicError> {
         self.stack.pop()
+    }
+
+    fn stack_pop_raw(&mut self) -> Result<ForthicValue, ForthicError> {
+        self.stack.pop_raw()
     }
 
     fn stack_peek(&self) -> Option<&ForthicValue> {

@@ -11,11 +11,77 @@
 //! - Date: 2020-06-05, YYYY-MM-DD (with wildcards)
 //! - ZonedDateTime: ISO 8601 timestamps with timezone support
 
+use crate::errors::CodeLocation;
+use crate::module::Word;
+use crate::policy::{CapabilitySet, WordProperties};
 use crate::word_options::WordOptions;
 use chrono::{Datelike, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use indexmap::IndexMap;
 use regex::Regex;
+use std::fmt;
+use std::sync::Arc;
+
+/// Statically compiled code block `( ... )` with optional captured lexical `.vars` frame.
+#[derive(Clone)]
+pub struct CompiledBlock {
+    pub words: Vec<Arc<dyn Word>>,
+    pub locations: Vec<Option<CodeLocation>>,
+    pub captured_vars: Option<IndexMap<String, ForthicValue>>,
+}
+
+impl CompiledBlock {
+    pub fn new(words: Vec<Arc<dyn Word>>, locations: Vec<Option<CodeLocation>>) -> Self {
+        Self {
+            words,
+            locations,
+            captured_vars: None,
+        }
+    }
+
+    pub fn with_captured_vars(mut self, vars: IndexMap<String, ForthicValue>) -> Self {
+        self.captured_vars = Some(vars);
+        self
+    }
+
+    /// Functorial capability union of all words inside this block.
+    pub fn capabilities(&self) -> CapabilitySet {
+        self.words
+            .iter()
+            .fold(CapabilitySet::empty(), |acc, w| acc.union(&w.capabilities()))
+    }
+
+    /// Functorial property composition of all words inside this block.
+    pub fn properties(&self) -> WordProperties {
+        self.words
+            .iter()
+            .fold(WordProperties::pure().with_idempotent(true), |acc, w| {
+                acc.compose(&w.properties())
+            })
+    }
+}
+
+impl fmt::Debug for CompiledBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.words.iter().map(|w| w.name()).collect();
+        f.debug_struct("CompiledBlock")
+            .field("words", &names)
+            .field("has_captured_vars", &self.captured_vars.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for CompiledBlock {
+    fn eq(&self, other: &Self) -> bool {
+        self.words.len() == other.words.len()
+            && self
+                .words
+                .iter()
+                .zip(other.words.iter())
+                .all(|(a, b)| a.name() == b.name())
+            && self.captured_vars == other.captured_vars
+    }
+}
 
 /// Core value type for Forthic
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +91,9 @@ pub enum ForthicValue {
     Int(i64),
     Float(f64),
     String(String),
+    /// Dot-symbol token (`.name`), preserved on the raw stack for record
+    /// literal keys and `STORE`/`LOAD`, and unwrapped to `String` by normal `stack_pop()`.
+    DotSymbol(String),
     Array(Vec<ForthicValue>),
     /// Records preserve key insertion order (IndexMap), matching JS object
     /// semantics — the record words (NTH, TAKE, KEYS, ...) depend on it.
@@ -33,9 +102,13 @@ pub enum ForthicValue {
     Date(NaiveDate),
     Time(NaiveTime),
     DateTime(chrono::DateTime<Tz>),
+    Duration(chrono::Duration),
+    Block(CompiledBlock),
     WordOptions(WordOptions),
     /// Marker for array construction (used internally by interpreter)
     StartArrayMarker,
+    /// Marker for record literal construction (used internally by interpreter)
+    StartRecordMarker,
 }
 
 impl ForthicValue {
@@ -55,15 +128,23 @@ impl ForthicValue {
             ForthicValue::Int(i) => *i != 0,
             // JS: Boolean(NaN) === false
             ForthicValue::Float(f) => *f != 0.0 && !f.is_nan(),
-            ForthicValue::String(s) => !s.is_empty(),
+            ForthicValue::String(s) | ForthicValue::DotSymbol(s) => !s.is_empty(),
             _ => true,
+        }
+    }
+
+    /// Unwrap `DotSymbol(s)` into `String(s)`, leaving all other variants unchanged.
+    pub fn unwrap_dot_symbol(self) -> Self {
+        match self {
+            ForthicValue::DotSymbol(s) => ForthicValue::String(s),
+            other => other,
         }
     }
 
     /// Convert to string if possible
     pub fn as_string(&self) -> Option<&str> {
         match self {
-            ForthicValue::String(s) => Some(s),
+            ForthicValue::String(s) | ForthicValue::DotSymbol(s) => Some(s),
             _ => None,
         }
     }
