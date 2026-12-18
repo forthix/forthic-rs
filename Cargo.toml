@@ -102,6 +102,10 @@ required-features = ["jsonrpc"]
 name = "landlock_spike_test"
 required-features = ["sandbox"]
 
+[[test]]
+name = "sandbox_bridge_test"
+required-features = ["sandbox"]
+
 # Binary will be added in Phase 7
 # [[bin]]
 # name = "forthic"

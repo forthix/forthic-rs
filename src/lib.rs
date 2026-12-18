@@ -17,6 +17,7 @@ pub mod literals;
 pub mod module;
 pub mod modules;
 pub mod policy;
+pub mod sandbox;
 pub mod tokenizer;
 pub mod utils;
 pub mod verify;
@@ -32,6 +33,7 @@ pub use policy::{
     PolicyDecision, PolicyHook, StackEffect, StackType, TraceEvent, TraceSink, VecTraceSink,
     WordMetadata, WordProperties,
 };
+pub use sandbox::{enforce_capabilities, SandboxError, SandboxStatus};
 pub use tokenizer::{Token, TokenType, Tokenizer};
 pub use verify::{verify, Policy, VerifyReport, VerifyViolation};
 pub use word_options::WordOptions;
@@ -50,6 +52,7 @@ pub mod prelude {
         NoopTraceSink, PolicyDecision, PolicyHook, StackEffect, StackType, TraceEvent, TraceSink,
         VecTraceSink, WordMetadata, WordProperties,
     };
+    pub use crate::sandbox::{enforce_capabilities, SandboxError, SandboxStatus};
     pub use crate::tokenizer::{Token, TokenType, Tokenizer};
     pub use crate::utils;
     pub use crate::verify::{verify, Policy, VerifyReport, VerifyViolation};
