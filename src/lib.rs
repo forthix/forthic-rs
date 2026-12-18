@@ -19,6 +19,7 @@ pub mod modules;
 pub mod policy;
 pub mod tokenizer;
 pub mod utils;
+pub mod verify;
 pub mod word_options;
 
 // Re-export commonly used types
@@ -32,6 +33,7 @@ pub use policy::{
     WordMetadata, WordProperties,
 };
 pub use tokenizer::{Token, TokenType, Tokenizer};
+pub use verify::Policy;
 pub use word_options::WordOptions;
 
 // Re-export modules
@@ -50,5 +52,6 @@ pub mod prelude {
     };
     pub use crate::tokenizer::{Token, TokenType, Tokenizer};
     pub use crate::utils;
+    pub use crate::verify::Policy;
     pub use crate::word_options::WordOptions;
 }
