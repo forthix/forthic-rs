@@ -32,6 +32,7 @@ impl DateTimeModule {
         Self::register_conversion_from_words(&mut module);
         Self::register_timestamp_words(&mut module);
         Self::register_date_math_words(&mut module);
+        Self::register_duration_words(&mut module);
         Self::register_meridiem_words(&mut module);
         Self::register_component_words(&mut module);
 
@@ -86,13 +87,13 @@ impl DateTimeModule {
 
     fn register_conversion_to_words(module: &mut Module) {
         register_words!(module, {
-            ">TIME" => Self::word_to_time,
+            "TO-TIME" => Self::word_to_time,
                 "( item:any -- time:Time )",
                 "Convert string or datetime to a time (null if unparseable)";
-            ">DATE" => Self::word_to_date,
+            "TO-DATE" => Self::word_to_date,
                 "( item:any -- date:Date )",
                 "Convert string or datetime to a date (null if unparseable; trailing-Z instants resolve in the interpreter timezone)";
-            ">DATETIME" => Self::word_to_datetime,
+            "TO-DATETIME" => Self::word_to_datetime,
                 "( item:any -- datetime:DateTime )",
                 "Convert string, epoch seconds, or date to a datetime in the interpreter timezone (null if unparseable)";
             "AT" => Self::word_at,
@@ -258,10 +259,10 @@ impl DateTimeModule {
 
     fn register_conversion_from_words(module: &mut Module) {
         register_words!(module, {
-            "TIME>STR" => Self::word_time_to_str,
+            "TIME-TO-STRING" => Self::word_time_to_str,
                 "( time:Time -- str:string )",
                 "Convert time to HH:MM string (empty string for non-times)";
-            "DATE>STR" => Self::word_date_to_str,
+            "DATE-TO-STRING" => Self::word_date_to_str,
                 "( date:Date -- str:string )",
                 "Convert date to YYYY-MM-DD string (empty string for non-dates)";
             "DATE>INT" => Self::word_date_to_int,
@@ -419,6 +420,85 @@ impl DateTimeModule {
             ForthicValue::DateTime(dt) => Some(dt.date_naive()),
             _ => None,
         }
+    }
+
+    // ===== Duration Words (DAYS, HOURS, MINUTES, SECONDS, AGO) =====
+
+    fn register_duration_words(module: &mut Module) {
+        register_words!(module, {
+            "DAYS" => Self::word_days,
+                "( n:number -- duration:duration )",
+                "Create a duration of n days (e.g. 14 DAYS AGO)";
+            "HOURS" => Self::word_hours,
+                "( n:number -- duration:duration )",
+                "Create a duration of n hours";
+            "MINUTES" => Self::word_minutes,
+                "( n:number -- duration:duration )",
+                "Create a duration of n minutes";
+            "SECONDS" => Self::word_seconds,
+                "( n:number -- duration:duration )",
+                "Create a duration of n seconds";
+            "AGO" => Self::word_ago,
+                "( duration:duration -- datetime:datetime )",
+                "Subtract duration from NOW in the interpreter timezone (e.g. 14 DAYS AGO)";
+        });
+    }
+
+    fn pop_duration_count(
+        context: &mut dyn InterpreterContext,
+        word: &str,
+    ) -> Result<i64, ForthicError> {
+        match context.stack_pop()? {
+            ForthicValue::Int(n) => Ok(n),
+            ForthicValue::Float(f) if f.is_finite() => Ok(f.round() as i64),
+            other => Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: format!("{word} requires a number, got {other:?}"),
+                location: None,
+                cause: None,
+            }),
+        }
+    }
+
+    fn word_days(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let n = Self::pop_duration_count(context, "DAYS")?;
+        context.stack_push(ForthicValue::Duration(chrono::Duration::days(n)));
+        Ok(())
+    }
+
+    fn word_hours(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let n = Self::pop_duration_count(context, "HOURS")?;
+        context.stack_push(ForthicValue::Duration(chrono::Duration::hours(n)));
+        Ok(())
+    }
+
+    fn word_minutes(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let n = Self::pop_duration_count(context, "MINUTES")?;
+        context.stack_push(ForthicValue::Duration(chrono::Duration::minutes(n)));
+        Ok(())
+    }
+
+    fn word_seconds(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let n = Self::pop_duration_count(context, "SECONDS")?;
+        context.stack_push(ForthicValue::Duration(chrono::Duration::seconds(n)));
+        Ok(())
+    }
+
+    fn word_ago(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let dur = match context.stack_pop()? {
+            ForthicValue::Duration(d) => d,
+            other => {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("AGO requires a duration (e.g. 14 DAYS AGO), got {other:?}"),
+                    location: None,
+                    cause: None,
+                })
+            }
+        };
+        let now = Utc::now().with_timezone(&Self::context_tz(context));
+        context.stack_push(ForthicValue::DateTime(now - dur));
+        Ok(())
     }
 
     // ===== Meridiem Operations =====

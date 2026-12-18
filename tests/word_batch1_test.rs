@@ -130,16 +130,16 @@ fn test_any_q_requires_an_array() {
     assert!(err.to_string().contains("requires an array"), "got: {err}");
 }
 
-// ===== >BOOL truthiness fixes =====
+// ===== TO-BOOL truthiness fixes =====
 
 #[test]
 fn test_bool_empty_array_is_truthy_and_nan_is_falsy() {
     // JS semantics: Boolean([]) === true — the old rs is_truthy had empty
     // arrays falsy and NaN truthy, both wrong
-    assert_eq!(run("[ ] >BOOL"), b(true));
+    assert_eq!(run("[ ] TO-BOOL"), b(true));
     let mut interp = Interpreter::standard("UTC");
     interp.stack_push(ForthicValue::Float(f64::NAN));
-    interp.run(">BOOL").unwrap();
+    interp.run("TO-BOOL").unwrap();
     assert_eq!(interp.get_stack_mut().pop().unwrap(), b(false));
 }
 

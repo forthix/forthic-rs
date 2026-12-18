@@ -67,7 +67,7 @@ fn test_to_json_null() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">JSON").unwrap();
+    let word = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::Null);
     word.execute(&mut ctx).unwrap();
 
@@ -82,7 +82,7 @@ fn test_to_json_bool() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">JSON").unwrap();
+    let word = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::Bool(true));
     word.execute(&mut ctx).unwrap();
 
@@ -97,7 +97,7 @@ fn test_to_json_int() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">JSON").unwrap();
+    let word = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::Int(42));
     word.execute(&mut ctx).unwrap();
 
@@ -112,7 +112,7 @@ fn test_to_json_float() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">JSON").unwrap();
+    let word = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::Float(3.25));
     word.execute(&mut ctx).unwrap();
 
@@ -127,7 +127,7 @@ fn test_to_json_string() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">JSON").unwrap();
+    let word = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::String("hello".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -142,7 +142,7 @@ fn test_to_json_array() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">JSON").unwrap();
+    let word = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::Array(vec![
         ForthicValue::Int(1),
         ForthicValue::Int(2),
@@ -168,7 +168,7 @@ fn test_to_json_record() {
     );
     rec.insert("age".to_string(), ForthicValue::Int(30));
 
-    let word = module.module().find_word(">JSON").unwrap();
+    let word = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::Record(rec));
     word.execute(&mut ctx).unwrap();
 
@@ -187,7 +187,7 @@ fn test_from_json_null() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack.push(ForthicValue::String("null".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -199,7 +199,7 @@ fn test_from_json_bool() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack.push(ForthicValue::String("true".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -211,7 +211,7 @@ fn test_from_json_int() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack.push(ForthicValue::String("42".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -223,7 +223,7 @@ fn test_from_json_float() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack.push(ForthicValue::String("3.25".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -235,7 +235,7 @@ fn test_from_json_string() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack
         .push(ForthicValue::String("\"hello\"".to_string()));
     word.execute(&mut ctx).unwrap();
@@ -251,7 +251,7 @@ fn test_from_json_array() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack.push(ForthicValue::String("[1,2,3]".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -271,7 +271,7 @@ fn test_from_json_object() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack.push(ForthicValue::String(
         "{\"name\":\"Alice\",\"age\":30}".to_string(),
     ));
@@ -294,7 +294,7 @@ fn test_from_json_empty_string() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack.push(ForthicValue::String("".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -306,7 +306,7 @@ fn test_from_json_invalid() {
     let module = JSONModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON>").unwrap();
+    let word = module.module().find_word("FROM-JSON").unwrap();
     ctx.stack
         .push(ForthicValue::String("{invalid}".to_string()));
     word.execute(&mut ctx).unwrap();
@@ -368,12 +368,12 @@ fn test_roundtrip_complex_structure() {
     );
 
     // Convert to JSON
-    let to_json = module.module().find_word(">JSON").unwrap();
+    let to_json = module.module().find_word("TO-JSON").unwrap();
     ctx.stack.push(ForthicValue::Record(rec.clone()));
     to_json.execute(&mut ctx).unwrap();
 
     // Convert back from JSON
-    let from_json = module.module().find_word("JSON>").unwrap();
+    let from_json = module.module().find_word("FROM-JSON").unwrap();
     from_json.execute(&mut ctx).unwrap();
 
     // Verify

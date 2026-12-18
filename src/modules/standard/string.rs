@@ -32,7 +32,6 @@ impl StringModule {
         Self::register_substring_words(&mut module);
         Self::register_regex_words(&mut module);
         Self::register_shell_words(&mut module);
-        Self::register_constant_words(&mut module);
 
         Self { module }
     }
@@ -51,7 +50,7 @@ impl StringModule {
 
     fn register_conversion_words(module: &mut Module) {
         register_words!(module, {
-            ">STR" => Self::word_to_str,
+            "TO-STRING" => Self::word_to_str,
                 "( item:any -- string:string )",
                 "Convert item to string. Records render as JSON; arrays comma-join their stringified elements.";
             "URL-ENCODE" => Self::word_url_encode,
@@ -148,7 +147,7 @@ impl StringModule {
             "UPPERCASE" => Self::word_uppercase,
                 "( string:string -- result:string )",
                 "Convert string to uppercase";
-            "STRIP" => Self::word_strip,
+            "TRIM" => Self::word_strip,
                 "( string:string -- result:string )",
                 "Trim whitespace from string";
             "ASCII" => Self::word_ascii,
@@ -243,32 +242,84 @@ impl StringModule {
         Ok(())
     }
 
+    /// JOIN: ( strings[] sep -- result ) — join list of strings with separator.
+    /// Gives guiding errors when given a non-list or nested containers (forthic-ts #66).
     fn word_join(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let sep = context.stack_pop()?;
         let strings = context.stack_pop()?;
 
-        let result = match (strings, sep) {
-            (ForthicValue::Array(arr), ForthicValue::String(sep_str)) => {
-                let parts: Vec<String> = arr
-                    .iter()
-                    .filter_map(|v| match v {
-                        ForthicValue::String(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect();
+        let sep_str = match sep {
+            ForthicValue::String(s) => s,
+            ForthicValue::Null => String::new(),
+            other => {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("JOIN requires a string separator, got {other:?}"),
+                    location: None,
+                    cause: None,
+                })
+            }
+        };
+
+        let result = match strings {
+            ForthicValue::Null => ForthicValue::String(String::new()),
+            ForthicValue::Array(arr) => {
+                let mut parts = Vec::with_capacity(arr.len());
+                for (i, v) in arr.iter().enumerate() {
+                    match v {
+                        ForthicValue::Array(_) => {
+                            return Err(ForthicError::InvalidOperation {
+                                forthic: String::new(),
+                                message: format!(
+                                    "JOIN requires a list of strings; item at index {i} is a list (use FLATTEN JOIN)"
+                                ),
+                                location: None,
+                                cause: None,
+                            });
+                        }
+                        ForthicValue::Record(_) => {
+                            return Err(ForthicError::InvalidOperation {
+                                forthic: String::new(),
+                                message: format!(
+                                    "JOIN requires a list of strings; item at index {i} is a record (extract fields with MAP first)"
+                                ),
+                                location: None,
+                                cause: None,
+                            });
+                        }
+                        ForthicValue::Null => parts.push(String::new()),
+                        other => parts.push(Self::stringify(other)),
+                    }
+                }
                 ForthicValue::String(parts.join(&sep_str))
             }
-            _ => ForthicValue::String(String::new()),
+            ForthicValue::String(s) => {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!(
+                        "JOIN requires a list of strings; got a string (length {}). To concatenate strings use [a b] CONCAT.",
+                        s.chars().count()
+                    ),
+                    location: None,
+                    cause: None,
+                });
+            }
+            other => {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("JOIN requires a list of strings; got {other:?}"),
+                    location: None,
+                    cause: None,
+                });
+            }
         };
 
         context.stack_push(result);
         Ok(())
     }
 
-    /// CONCAT: ( strings[] -- str ) — one argument, always (ts contract).
-    /// The old two-string fallback popped a DIFFERENT number of stack items
-    /// depending on argument type — arity instability ts deliberately
-    /// removed. Two strings: `[ s1 s2 ] CONCAT`.
+    /// CONCAT: ( strings[] -- str ) — one argument, always. Rejects records
+    /// with a guiding MERGE hint (forthic-ts #67).
     fn word_concat(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -282,6 +333,14 @@ impl StringModule {
                     })
                     .collect();
                 ForthicValue::String(parts.join(""))
+            }
+            ForthicValue::Record(_) => {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: "CONCAT does not accept a record; use MERGE to combine records or [s1 s2] CONCAT for strings.".to_string(),
+                    location: None,
+                    cause: None,
+                })
             }
             other => {
                 return Err(ForthicError::InvalidOperation {
@@ -305,9 +364,6 @@ impl StringModule {
         // Indices are CHAR (code point) indices — the sanctioned
         // divergence from ts's UTF-16 units (item 18)
         register_words!(module, {
-            "STR-LENGTH" => Self::word_str_length,
-                "( str:string -- length:number )",
-                "Length of a string in characters (code points; 0 if null)";
             "SUBSTR" => Self::word_substr,
                 "( str:string start:number end:number -- substring:string )",
                 "Substring of str from start (inclusive) to end (exclusive), by character (code point) index. Indices clamp like String.slice (negatives count from the end).";
@@ -354,22 +410,10 @@ impl StringModule {
         register_words!(module, {
             "LINES" => Self::word_lines,
                 "( str:string -- lines:string[] )",
-                "Split string on newline. Equivalent to /N SPLIT.";
+                "Split string on newline.";
             "UNLINES" => Self::word_unlines,
                 "( lines:string[] -- str:string )",
-                "Join an array of lines with newlines. Equivalent to /N JOIN.";
-            "GREP" => Self::word_grep,
-                "( strings:string[] pattern:string -- matches:string[] )",
-                "Keep only strings matching the regex pattern (bash grep); non-strings are dropped";
-            "GREP-V" => Self::word_grep_v,
-                "( strings:string[] pattern:string -- non_matches:string[] )",
-                "Keep elements NOT matching the regex pattern, including non-strings (bash grep -v)";
-            "SED" => Self::word_sed,
-                "( strings:string[] pattern:string repl:string -- strings:string[] )",
-                "Apply RE-REPLACE to each string in the array (bash sed s/pattern/repl/g); non-strings pass through";
-            "CUT" => Self::word_cut,
-                "( strings:string[] sep:string field:number -- field_values:any[] )",
-                "Split each string on sep and pick the field-th column (bash cut). Out-of-range yields null.";
+                "Join an array of lines with newlines.";
         });
     }
 
@@ -451,22 +495,6 @@ impl StringModule {
             ForthicValue::Float(f) => f as i64,
             _ => 0, // JS ToInteger(null) == 0
         })
-    }
-
-    fn word_str_length(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let value = context.stack_pop()?;
-        let length = match value {
-            ForthicValue::Null => 0,
-            ForthicValue::String(s) => s.chars().count() as i64,
-            _ => {
-                return Err(Self::type_error(
-                    "STR-LENGTH",
-                    "For arrays/records, use LENGTH.",
-                ))
-            }
-        };
-        context.stack_push(ForthicValue::Int(length));
-        Ok(())
     }
 
     fn word_substr(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
@@ -677,124 +705,6 @@ impl StringModule {
         Ok(())
     }
 
-    /// GREP keeps string elements that match (non-strings dropped);
-    /// GREP-V keeps NON-matching elements INCLUDING non-strings, and a
-    /// non-string pattern filters nothing — deliberate asymmetry (ts)
-    fn word_grep(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let pattern = context.stack_pop()?;
-        let value = context.stack_pop()?;
-        let result = match (&value, &pattern) {
-            (ForthicValue::Array(items), ForthicValue::String(p)) => {
-                let re = Self::compile(p)?;
-                ForthicValue::Array(
-                    items
-                        .iter()
-                        .filter(|v| matches!(v, ForthicValue::String(s) if re.is_match(s)))
-                        .cloned()
-                        .collect(),
-                )
-            }
-            _ => ForthicValue::Array(vec![]),
-        };
-        context.stack_push(result);
-        Ok(())
-    }
-
-    fn word_grep_v(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let pattern = context.stack_pop()?;
-        let value = context.stack_pop()?;
-        let result = match (&value, &pattern) {
-            (ForthicValue::Array(items), ForthicValue::String(p)) => {
-                let re = Self::compile(p)?;
-                ForthicValue::Array(
-                    items
-                        .iter()
-                        .filter(|v| !matches!(v, ForthicValue::String(s) if re.is_match(s)))
-                        .cloned()
-                        .collect(),
-                )
-            }
-            (ForthicValue::Array(_), _) => value.clone(), // -v of nothing filters nothing
-            _ => ForthicValue::Array(vec![]),
-        };
-        context.stack_push(result);
-        Ok(())
-    }
-
-    fn word_sed(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let repl = context.stack_pop()?;
-        let pattern = context.stack_pop()?;
-        let value = context.stack_pop()?;
-        let result = match (&value, &pattern) {
-            (ForthicValue::Array(items), ForthicValue::String(p)) => {
-                let re = Self::compile(p)?;
-                let repl_str = match &repl {
-                    ForthicValue::Null => String::new(),
-                    other => Self::stringify(other),
-                };
-                let normalized = Self::normalize_replacement(&repl_str);
-                ForthicValue::Array(
-                    items
-                        .iter()
-                        .map(|v| match v {
-                            ForthicValue::String(s) => ForthicValue::String(
-                                re.replace_all(s, normalized.as_str()).to_string(),
-                            ),
-                            other => other.clone(), // non-strings pass through
-                        })
-                        .collect(),
-                )
-            }
-            (ForthicValue::Array(_), _) => value.clone(),
-            _ => ForthicValue::Array(vec![]),
-        };
-        context.stack_push(result);
-        Ok(())
-    }
-
-    fn word_cut(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let field_val = context.stack_pop()?;
-        let sep = context.stack_pop()?;
-        let value = context.stack_pop()?;
-
-        let field = match &field_val {
-            ForthicValue::Int(i) => Some(*i),
-            ForthicValue::Float(f) if f.fract() == 0.0 => Some(*f as i64),
-            // ts Number("1") coercion parity
-            ForthicValue::String(s) => s.parse::<i64>().ok(),
-            _ => None,
-        };
-        let result = match (&value, &sep, field) {
-            (ForthicValue::Array(items), ForthicValue::String(sep), Some(field)) if field >= 0 => {
-                ForthicValue::Array(
-                    items
-                        .iter()
-                        .map(|v| match v {
-                            ForthicValue::String(s) => {
-                                // Empty separator splits into chars (JS
-                                // split('') parity; rust split("") yields
-                                // empty bookends)
-                                let parts: Vec<String> = if sep.is_empty() {
-                                    s.chars().map(String::from).collect()
-                                } else {
-                                    s.split(sep.as_str()).map(String::from).collect()
-                                };
-                                parts
-                                    .get(field as usize)
-                                    .map(|p| ForthicValue::String(p.clone()))
-                                    .unwrap_or(ForthicValue::Null)
-                            }
-                            _ => ForthicValue::Null,
-                        })
-                        .collect(),
-                )
-            }
-            _ => ForthicValue::Array(vec![]),
-        };
-        context.stack_push(result);
-        Ok(())
-    }
-
     // ===== Pattern Operations =====
 
     fn register_pattern_words(module: &mut Module) {
@@ -818,37 +728,6 @@ impl StringModule {
         };
 
         context.stack_push(result);
-        Ok(())
-    }
-
-    // ===== Constant Words =====
-
-    fn register_constant_words(module: &mut Module) {
-        register_words!(module, {
-            "/N" => Self::word_newline,
-                "( -- char:string )",
-                "Newline character";
-            "/R" => Self::word_carriage_return,
-                "( -- char:string )",
-                "Carriage return character";
-            "/T" => Self::word_tab,
-                "( -- char:string )",
-                "Tab character";
-        });
-    }
-
-    fn word_newline(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        context.stack_push(ForthicValue::String("\n".to_string()));
-        Ok(())
-    }
-
-    fn word_carriage_return(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        context.stack_push(ForthicValue::String("\r".to_string()));
-        Ok(())
-    }
-
-    fn word_tab(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        context.stack_push(ForthicValue::String("\t".to_string()));
         Ok(())
     }
 }

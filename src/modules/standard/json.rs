@@ -43,10 +43,10 @@ impl JSONModule {
 
     fn register_conversion_words(module: &mut Module) {
         register_words!(module, {
-            ">JSON" => Self::word_to_json,
+            "TO-JSON" => Self::word_to_json,
                 "( object:any -- json:string )",
                 "Convert object to JSON string";
-            "JSON>" => Self::word_from_json,
+            "FROM-JSON" => Self::word_from_json,
                 "( json:string -- object:any )",
                 "Parse JSON string to object (null for empty or invalid input)";
         });

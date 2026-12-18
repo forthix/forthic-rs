@@ -219,44 +219,7 @@ fn test_contains_q() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(true)));
 }
 
-#[test]
-fn test_any() {
-    let module = BooleanModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("ANY").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Int(1),
-        ForthicValue::Int(2),
-    ]));
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Int(2),
-        ForthicValue::Int(3),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(true)));
-}
-
-#[test]
-fn test_all() {
-    let module = BooleanModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("ALL").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Int(1),
-        ForthicValue::Int(2),
-        ForthicValue::Int(3),
-    ]));
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Int(1),
-        ForthicValue::Int(2),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(true)));
-}
+// ANY and ALL are cut in v1.0 (use ANY? and ALL?).
 
 // Conversion Tests
 
@@ -265,7 +228,7 @@ fn test_to_bool() {
     let module = BooleanModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">BOOL").unwrap();
+    let word = module.module().find_word("TO-BOOL").unwrap();
     ctx.stack.push(ForthicValue::Int(42));
     word.execute(&mut ctx).unwrap();
 

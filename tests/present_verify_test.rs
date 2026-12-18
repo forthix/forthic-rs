@@ -1,7 +1,7 @@
 //! Present-but-verify pass (plans/WORD-INVENTORY.md): words that existed
 //! in both runtimes but were never verified against the ts contract.
-//! Verified-matching (no code change): TAKE, `>BOOL`, SLICE. Fixed here:
-//! `>DATETIME` / AT / `TIMESTAMP>DATETIME` (interpreter timezone, was
+//! Verified-matching (no code change): TAKE, `TO-BOOL`, SLICE. Fixed here:
+//! `TO-DATETIME` / AT / `TIMESTAMP>DATETIME` (interpreter timezone, was
 //! UTC), OR/AND (strictly two operands), MEAN (full polymorphic
 //! dispatch), `@` (read-only; unknown variable is an ERROR, never a
 //! get-or-create).
@@ -53,13 +53,13 @@ fn datetime_parts(value: &ForthicValue) -> (i32, u32, u32, u32, u32, String) {
     }
 }
 
-// ===== >DATETIME / TIMESTAMP>DATETIME: interpreter timezone =====
+// ===== TO-DATETIME / TIMESTAMP>DATETIME: interpreter timezone =====
 
 #[test]
 fn test_timestamps_resolve_in_interpreter_timezone() {
     // The ts test-pinned instant: 1593895532 is 2020-07-04 13:45 in LA
     // (20:45 UTC — a UTC-hardcoded runtime fails this)
-    let result = run_tz("America/Los_Angeles", "1593895532 >DATETIME");
+    let result = run_tz("America/Los_Angeles", "1593895532 TO-DATETIME");
     let (y, m, d, hh, mm, tz) = datetime_parts(&result);
     assert_eq!((y, m, d, hh, mm), (2020, 7, 4, 13, 45));
     assert_eq!(tz, "America/Los_Angeles");
@@ -71,46 +71,46 @@ fn test_timestamps_resolve_in_interpreter_timezone() {
 #[test]
 fn test_to_datetime_input_breadth() {
     // Epoch 0 is a value, not a miss (ts #29)
-    let (y, ..) = datetime_parts(&run("0 >DATETIME"));
+    let (y, ..) = datetime_parts(&run("0 TO-DATETIME"));
     assert_eq!(y, 1970);
     // Floats are epoch seconds too
-    let (y, ..) = datetime_parts(&run("0.5 >DATETIME"));
+    let (y, ..) = datetime_parts(&run("0.5 TO-DATETIME"));
     assert_eq!(y, 1970);
     // A Date is midnight in the interpreter tz
-    let result = run_tz("Asia/Tokyo", "'2024-01-15' >DATE >DATETIME");
+    let result = run_tz("Asia/Tokyo", "'2024-01-15' TO-DATE TO-DATETIME");
     let (y, m, d, hh, _, tz) = datetime_parts(&result);
     assert_eq!((y, m, d, hh), (2024, 1, 15, 0));
     assert_eq!(tz, "Asia/Tokyo");
     // An existing DateTime passes through KEEPING its own timezone
-    let result = run_tz("Asia/Tokyo", "0 >DATETIME");
+    let result = run_tz("Asia/Tokyo", "0 TO-DATETIME");
     let via_utc_interp = {
         let mut interp = Interpreter::standard("UTC");
         interp.stack_push(result);
-        interp.run(">DATETIME").unwrap();
+        interp.run("TO-DATETIME").unwrap();
         interp.get_stack_mut().pop().unwrap()
     };
     assert_eq!(datetime_parts(&via_utc_interp).5, "Asia/Tokyo");
-    assert_eq!(run("NULL >DATETIME"), ForthicValue::Null);
-    assert_eq!(run("'' >DATETIME"), ForthicValue::Null);
+    assert_eq!(run("NULL TO-DATETIME"), ForthicValue::Null);
+    assert_eq!(run("'' TO-DATETIME"), ForthicValue::Null);
 }
 
 #[test]
 fn test_to_datetime_strings_are_wall_clocks_in_interpreter_tz() {
-    let result = run_tz("America/Los_Angeles", "'2024-01-15T14:30:00' >DATETIME");
+    let result = run_tz("America/Los_Angeles", "'2024-01-15T14:30:00' TO-DATETIME");
     let (y, m, d, hh, mm, tz) = datetime_parts(&result);
     assert_eq!((y, m, d, hh, mm), (2024, 1, 15, 14, 30));
     assert_eq!(tz, "America/Los_Angeles");
     // Short and date-only forms
-    assert_eq!(datetime_parts(&run("'2024-01-15T14:30' >DATETIME")).4, 30);
-    assert_eq!(datetime_parts(&run("'2024-01-15' >DATETIME")).3, 0);
+    assert_eq!(datetime_parts(&run("'2024-01-15T14:30' TO-DATETIME")).4, 30);
+    assert_eq!(datetime_parts(&run("'2024-01-15' TO-DATETIME")).3, 0);
 }
 
 #[test]
 fn test_to_datetime_zoned_strings_are_instants() {
     // Cross-runtime contract (since forthic-ts #42): zone-carrying
     // strings are the instants they denote, resolved into the
-    // interpreter tz (consistent with >DATE's #35 rule)
-    let result = run_tz("Asia/Tokyo", "'2024-01-15T23:30:00Z' >DATETIME");
+    // interpreter tz (consistent with TO-DATE's #35 rule)
+    let result = run_tz("Asia/Tokyo", "'2024-01-15T23:30:00Z' TO-DATETIME");
     let (y, m, d, hh, _, tz) = datetime_parts(&result);
     assert_eq!(
         (y, m, d, hh),
@@ -122,14 +122,14 @@ fn test_to_datetime_zoned_strings_are_instants() {
 
 #[test]
 fn test_at_builds_wall_clock_in_interpreter_tz() {
-    let result = run_tz("America/Los_Angeles", "'2024-01-15' >DATE '14:30' >TIME AT");
+    let result = run_tz("America/Los_Angeles", "'2024-01-15' TO-DATE '14:30' TO-TIME AT");
     let (y, m, d, hh, mm, tz) = datetime_parts(&result);
     assert_eq!((y, m, d, hh, mm), (2024, 1, 15, 14, 30));
     assert_eq!(tz, "America/Los_Angeles");
     // Round trip through the timestamp words agrees with itself
     let ts = run_tz(
         "America/Los_Angeles",
-        "'2024-01-15' >DATE '14:30' >TIME AT >TIMESTAMP",
+        "'2024-01-15' TO-DATE '14:30' TO-TIME AT >TIMESTAMP",
     );
     let back = {
         let mut interp = Interpreter::standard("America/Los_Angeles");
@@ -139,8 +139,8 @@ fn test_at_builds_wall_clock_in_interpreter_tz() {
     };
     assert_eq!(datetime_parts(&back).3, 14);
     // Falsy operands
-    assert_eq!(run("NULL '14:30' >TIME AT"), ForthicValue::Null);
-    assert_eq!(run("'2024-01-15' >DATE NULL AT"), ForthicValue::Null);
+    assert_eq!(run("NULL '14:30' TO-TIME AT"), ForthicValue::Null);
+    assert_eq!(run("'2024-01-15' TO-DATE NULL AT"), ForthicValue::Null);
 }
 
 // ===== OR / AND: strictly two operands =====

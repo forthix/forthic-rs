@@ -389,10 +389,10 @@ impl MathModule {
             "FORMAT-FIXED" => Self::word_format_fixed,
                 "( num:number digits:number -- result:string )",
                 "Format number with fixed decimal places";
-            ">INT" => Self::word_to_int,
+            "TO-INT" => Self::word_to_int,
                 "( a:any -- int:number )",
                 "Convert to integer (returns length for arrays, 0 for null/unparseable input)";
-            ">FLOAT" => Self::word_to_float,
+            "TO-FLOAT" => Self::word_to_float,
                 "( a:any -- float:number )",
                 "Convert to float (0.0 for null/unparseable input)";
             "ROUND" => Self::word_round,

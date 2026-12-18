@@ -251,13 +251,13 @@ fn test_del_is_copy_on_write_flavor() {
     assert_eq!(run("[ 1 2 ] '[9]' DEL"), ints(&[1, 2]));
 }
 
-// ===== REC>ENTRIES / ENTRIES>REC =====
+// ===== TO-ENTRIES / FROM-ENTRIES =====
 
 #[test]
 fn test_entries_round_trip_in_insertion_order() {
-    // Documented divergence: ts sorts REC>ENTRIES by key; rs preserves
+    // Documented divergence: ts sorts TO-ENTRIES by key; rs preserves
     // insertion order, making the round trip an identity
-    let entries = run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC REC>ENTRIES");
+    let entries = run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC TO-ENTRIES");
     assert_eq!(
         entries,
         ForthicValue::Array(vec![
@@ -265,18 +265,18 @@ fn test_entries_round_trip_in_insertion_order() {
             ForthicValue::Array(vec![s("a"), ForthicValue::Int(2)]),
         ])
     );
-    let back = run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC REC>ENTRIES ENTRIES>REC");
+    let back = run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC TO-ENTRIES FROM-ENTRIES");
     assert_eq!(record_keys(&back), vec!["z", "a"]);
 }
 
 #[test]
 fn test_entries_to_rec_validates_pairs() {
-    let err = run_err("[ [ 'a' 1 2 ] ] ENTRIES>REC");
+    let err = run_err("[ [ 'a' 1 2 ] ] FROM-ENTRIES");
     assert!(err.to_string().contains("exactly 2 elements"), "got: {err}");
-    let err = run_err("[ 5 ] ENTRIES>REC");
+    let err = run_err("[ 5 ] FROM-ENTRIES");
     assert!(err.to_string().contains("[key, value] array"), "got: {err}");
     // Duplicate keys: later wins, first position kept
-    let rec = run("[ [ 'a' 1 ] [ 'b' 2 ] [ 'a' 9 ] ] ENTRIES>REC");
+    let rec = run("[ [ 'a' 1 ] [ 'b' 2 ] [ 'a' 9 ] ] FROM-ENTRIES");
     assert_eq!(record_keys(&rec), vec!["a", "b"]);
     assert_eq!(run_code_on(&rec, "'a' GET"), ForthicValue::Int(9));
 }

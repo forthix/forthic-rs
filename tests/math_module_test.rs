@@ -278,7 +278,7 @@ fn test_to_int_from_float() {
     let module = MathModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">INT").unwrap();
+    let word = module.module().find_word("TO-INT").unwrap();
     ctx.stack.push(ForthicValue::Float(3.7));
     word.execute(&mut ctx).unwrap();
 
@@ -290,7 +290,7 @@ fn test_to_int_from_string() {
     let module = MathModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">INT").unwrap();
+    let word = module.module().find_word("TO-INT").unwrap();
     ctx.stack.push(ForthicValue::String("42".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -302,7 +302,7 @@ fn test_to_float_from_int() {
     let module = MathModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">FLOAT").unwrap();
+    let word = module.module().find_word("TO-FLOAT").unwrap();
     ctx.stack.push(ForthicValue::Int(5));
     word.execute(&mut ctx).unwrap();
 

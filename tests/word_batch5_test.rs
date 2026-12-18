@@ -1,6 +1,6 @@
 //! Batch 5 words: math & datetime round-out (plans/WORD-INVENTORY.md)
 //!
-//! Documented divergences from ts: strict parsing in >DATE (ts's arbitrary
+//! Documented divergences from ts: strict parsing in TO-DATE (ts's arbitrary
 //! new Date() leniency beyond month-name forms is not reproduced);
 //! non-numeric PRODUCT elements are NULL (no JS string coercion);
 //! FORMAT-FIXED formats >=1e21 in plain decimal (no exponential quirk).
@@ -153,16 +153,16 @@ fn test_format_fixed_errors() {
 
 #[test]
 fn test_am_forces_morning() {
-    assert_eq!(run("'14:30' >TIME AM"), time(2, 30));
-    assert_eq!(run("'12:00' >TIME AM"), time(0, 0), "noon -> midnight");
-    assert_eq!(run("'09:15' >TIME AM"), time(9, 15), "already morning");
+    assert_eq!(run("'14:30' TO-TIME AM"), time(2, 30));
+    assert_eq!(run("'12:00' TO-TIME AM"), time(0, 0), "noon -> midnight");
+    assert_eq!(run("'09:15' TO-TIME AM"), time(9, 15), "already morning");
 }
 
 #[test]
 fn test_pm_forces_afternoon() {
-    assert_eq!(run("'09:15' >TIME PM"), time(21, 15));
-    assert_eq!(run("'00:00' >TIME PM"), time(12, 0), "midnight -> noon");
-    assert_eq!(run("'14:30' >TIME PM"), time(14, 30), "already afternoon");
+    assert_eq!(run("'09:15' TO-TIME PM"), time(21, 15));
+    assert_eq!(run("'00:00' TO-TIME PM"), time(12, 0), "midnight -> noon");
+    assert_eq!(run("'14:30' TO-TIME PM"), time(14, 30), "already afternoon");
 }
 
 #[test]
@@ -178,20 +178,20 @@ fn test_am_pm_pass_non_times_through_unchanged() {
 #[test]
 fn test_days_between_is_date1_minus_date2() {
     assert_eq!(
-        run("'2026-01-10' >DATE '2026-01-01' >DATE DAYS-BETWEEN"),
+        run("'2026-01-10' TO-DATE '2026-01-01' TO-DATE DAYS-BETWEEN"),
         ForthicValue::Int(9)
     );
     assert_eq!(
-        run("'2024-01-15' >DATE '2024-01-25' >DATE DAYS-BETWEEN"),
+        run("'2024-01-15' TO-DATE '2024-01-25' TO-DATE DAYS-BETWEEN"),
         ForthicValue::Int(-10),
         "sign convention identical to the dropped SUBTRACT-DATES"
     );
     assert_eq!(
-        run("'2024-01-15' >DATE '2024-01-15' >DATE DAYS-BETWEEN"),
+        run("'2024-01-15' TO-DATE '2024-01-15' TO-DATE DAYS-BETWEEN"),
         ForthicValue::Int(0)
     );
     assert_eq!(
-        run("NULL '2024-01-15' >DATE DAYS-BETWEEN"),
+        run("NULL '2024-01-15' TO-DATE DAYS-BETWEEN"),
         ForthicValue::Null
     );
 }
@@ -202,7 +202,7 @@ fn test_classic_subtract_dates_is_gone() {
     // rename (same operand order, same sign)
     let mut interp = Interpreter::standard("UTC");
     assert!(interp
-        .run("'2024-01-15' >DATE '2024-01-25' >DATE SUBTRACT-DATES")
+        .run("'2024-01-15' TO-DATE '2024-01-25' TO-DATE SUBTRACT-DATES")
         .is_err());
 }
 
@@ -210,19 +210,19 @@ fn test_classic_subtract_dates_is_gone() {
 
 #[test]
 fn test_date_components() {
-    assert_eq!(run("'2024-01-15' >DATE YEAR"), ForthicValue::Int(2024));
+    assert_eq!(run("'2024-01-15' TO-DATE YEAR"), ForthicValue::Int(2024));
     assert_eq!(
-        run("'2024-01-15' >DATE MONTH"),
+        run("'2024-01-15' TO-DATE MONTH"),
         ForthicValue::Int(1),
         "1-based (1=January)"
     );
     assert_eq!(
-        run("'2024-01-15' >DATE DAY-OF-WEEK"),
+        run("'2024-01-15' TO-DATE DAY-OF-WEEK"),
         ForthicValue::Int(1),
         "2024-01-15 is a Monday; ISO 1=Mon"
     );
     assert_eq!(
-        run("'2024-01-21' >DATE DAY-OF-WEEK"),
+        run("'2024-01-21' TO-DATE DAY-OF-WEEK"),
         ForthicValue::Int(7),
         "Sunday is 7, never 0"
     );
@@ -238,26 +238,26 @@ fn test_date_components_need_a_date() {
 
 #[test]
 fn test_date_components_work_on_datetimes() {
-    assert_eq!(run("0 >DATETIME YEAR"), ForthicValue::Int(1970));
-    assert_eq!(run("0 >DATETIME MONTH"), ForthicValue::Int(1));
+    assert_eq!(run("0 TO-DATETIME YEAR"), ForthicValue::Int(1970));
+    assert_eq!(run("0 TO-DATETIME MONTH"), ForthicValue::Int(1));
     assert_eq!(
-        run("0 >DATETIME DAY-OF-WEEK"),
+        run("0 TO-DATETIME DAY-OF-WEEK"),
         ForthicValue::Int(4),
         "epoch was a Thursday"
     );
 }
 
-// ===== >DATE after ts #35 =====
+// ===== TO-DATE after ts #35 =====
 
 #[test]
 fn test_to_date_takes_written_date_for_no_zone_and_offset_strings() {
-    assert_eq!(run("'2024-01-15' >DATE"), date(2024, 1, 15));
-    assert_eq!(run("'2024-01-15T23:30:00' >DATE"), date(2024, 1, 15));
+    assert_eq!(run("'2024-01-15' TO-DATE"), date(2024, 1, 15));
+    assert_eq!(run("'2024-01-15T23:30:00' TO-DATE"), date(2024, 1, 15));
     // Explicit numeric offset: date AS WRITTEN, offset ignored (ts
     // PlainDate.from)
-    assert_eq!(run("'2024-01-15T23:30:00+09:00' >DATE"), date(2024, 1, 15));
+    assert_eq!(run("'2024-01-15T23:30:00+09:00' TO-DATE"), date(2024, 1, 15));
     // Whitespace trims
-    assert_eq!(run("'  2024-01-15  ' >DATE"), date(2024, 1, 15));
+    assert_eq!(run("'  2024-01-15  ' TO-DATE"), date(2024, 1, 15));
 }
 
 #[test]
@@ -265,24 +265,24 @@ fn test_to_date_resolves_z_instants_in_interpreter_timezone() {
     // The #35 rule: a trailing-Z instant is a moment in time; its calendar
     // date depends on the INTERPRETER timezone (never the host's)
     assert_eq!(
-        run_tz("Asia/Tokyo", "'2024-01-15T23:30:00Z' >DATE"),
+        run_tz("Asia/Tokyo", "'2024-01-15T23:30:00Z' TO-DATE"),
         date(2024, 1, 16)
     );
     assert_eq!(
-        run_tz("America/Los_Angeles", "'2024-01-15T23:30:00Z' >DATE"),
+        run_tz("America/Los_Angeles", "'2024-01-15T23:30:00Z' TO-DATE"),
         date(2024, 1, 15)
     );
 }
 
 #[test]
 fn test_to_date_month_name_forms_and_strictness() {
-    assert_eq!(run("'Oct 21, 2020' >DATE"), date(2020, 10, 21));
-    assert_eq!(run("'October 21, 2020' >DATE"), date(2020, 10, 21));
+    assert_eq!(run("'Oct 21, 2020' TO-DATE"), date(2020, 10, 21));
+    assert_eq!(run("'October 21, 2020' TO-DATE"), date(2020, 10, 21));
     // Beyond that, no new Date() leniency — sanctioned strict divergence
-    assert_eq!(run("'20240115' >DATE"), ForthicValue::Null);
-    assert_eq!(run("'garbage' >DATE"), ForthicValue::Null);
+    assert_eq!(run("'20240115' TO-DATE"), ForthicValue::Null);
+    assert_eq!(run("'garbage' TO-DATE"), ForthicValue::Null);
     assert_eq!(
-        run("0 >DATE"),
+        run("0 TO-DATE"),
         ForthicValue::Null,
         "ts falsy asymmetry kept"
     );

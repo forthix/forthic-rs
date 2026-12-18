@@ -249,12 +249,6 @@ impl BooleanModule {
             "ALL?" => Self::word_all_q,
                 "( bools:boolean[] -- result:boolean )",
                 "Returns true if all elements of the array are truthy. True for empty array.";
-            "ANY" => Self::word_any,
-                "( items1:any[] items2:any[] -- any:boolean )",
-                "Check if any item from items1 is in items2";
-            "ALL" => Self::word_all,
-                "( items1:any[] items2:any[] -- all:boolean )",
-                "Check if all items from items2 are in items1";
         });
     }
 
@@ -305,61 +299,11 @@ impl BooleanModule {
         }
     }
 
-    fn word_any(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let items2 = context.stack_pop()?;
-        let items1 = context.stack_pop()?;
-
-        match (&items1, &items2) {
-            (ForthicValue::Array(arr1), ForthicValue::Array(arr2)) => {
-                // No special case for empty items2: nothing can match against
-                // an empty set, so the loop correctly yields false (the old
-                // return-true branch was a bug, fixed in ts #31)
-
-                // Check if any item from items1 is in items2
-                for item in arr1 {
-                    if arr2.iter().any(|val| Self::values_equal(val, item)) {
-                        context.stack_push(ForthicValue::Bool(true));
-                        return Ok(());
-                    }
-                }
-                context.stack_push(ForthicValue::Bool(false));
-            }
-            _ => context.stack_push(ForthicValue::Bool(false)),
-        }
-        Ok(())
-    }
-
-    fn word_all(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let items2 = context.stack_pop()?;
-        let items1 = context.stack_pop()?;
-
-        match (&items1, &items2) {
-            (ForthicValue::Array(arr1), ForthicValue::Array(arr2)) => {
-                // If items2 is empty, return true
-                if arr2.is_empty() {
-                    context.stack_push(ForthicValue::Bool(true));
-                    return Ok(());
-                }
-
-                // Check if all items from items2 are in items1
-                for item in arr2 {
-                    if !arr1.iter().any(|val| Self::values_equal(val, item)) {
-                        context.stack_push(ForthicValue::Bool(false));
-                        return Ok(());
-                    }
-                }
-                context.stack_push(ForthicValue::Bool(true));
-            }
-            _ => context.stack_push(ForthicValue::Bool(false)),
-        }
-        Ok(())
-    }
-
     // ===== Conversion Operations =====
 
     fn register_conversion_words(module: &mut Module) {
         register_words!(module, {
-            ">BOOL" => Self::word_to_bool,
+            "TO-BOOL" => Self::word_to_bool,
                 "( a:any -- bool:boolean )",
                 "Convert to boolean (JavaScript truthiness: empty arrays are truthy, NaN is falsy)";
         });

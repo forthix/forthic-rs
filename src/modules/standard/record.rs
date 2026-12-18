@@ -75,12 +75,12 @@ impl RecordModule {
             "HAS-KEY?" => Self::word_has_key_q,
                 "( rec:record key:any -- bool:boolean )",
                 "Returns true if rec has the given key (presence, even when the value is null)";
-            "REC>ENTRIES" => Self::word_rec_to_entries,
+            "TO-ENTRIES" => Self::word_rec_to_entries,
                 "( rec:record -- pairs:any[] )",
-                "Convert a record to an array of [key, value] pairs in insertion order. Inverse of ENTRIES>REC.";
-            "ENTRIES>REC" => Self::word_entries_to_rec,
+                "Convert a record to an array of [key, value] pairs in insertion order. Inverse of FROM-ENTRIES.";
+            "FROM-ENTRIES" => Self::word_entries_to_rec,
                 "( pairs:any[] -- rec:record )",
-                "Build a record from an array of [key, value] pairs (strict pair validation). Inverse of REC>ENTRIES.";
+                "Build a record from an array of [key, value] pairs (strict pair validation). Inverse of TO-ENTRIES.";
         });
     }
 

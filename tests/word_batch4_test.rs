@@ -38,21 +38,6 @@ fn b(v: bool) -> ForthicValue {
 
 // ===== STR-LENGTH =====
 
-#[test]
-fn test_str_length_counts_chars() {
-    assert_eq!(run("'hello' STR-LENGTH"), ForthicValue::Int(5));
-    assert_eq!(run("'' STR-LENGTH"), ForthicValue::Int(0));
-    assert_eq!(run("NULL STR-LENGTH"), ForthicValue::Int(0));
-    // Host-native units: rs counts code points (ts .length would say 2)
-    assert_eq!(run("'🦀' STR-LENGTH"), ForthicValue::Int(1));
-}
-
-#[test]
-fn test_str_length_rejects_containers() {
-    let err = run_err("[ 1 2 ] STR-LENGTH");
-    assert!(err.to_string().contains("use LENGTH"), "got: {err}");
-}
-
 // ===== SUBSTR / SPLICE =====
 
 #[test]
@@ -187,65 +172,7 @@ fn test_unlines_joins_and_stringifies() {
     assert_eq!(run("NULL UNLINES"), s(""));
 }
 
-// ===== GREP / GREP-V / SED / CUT =====
-
-#[test]
-fn test_grep_keeps_matching_strings_only() {
-    assert_eq!(
-        run(r"[ 'apple' 'banana' 'cherry' ] 'an' GREP"),
-        strs(&["banana"])
-    );
-    // Non-string elements are dropped (they can't match)
-    assert_eq!(run(r"[ 'a1' 42 'b2' ] '\d' GREP"), strs(&["a1", "b2"]));
-    // Non-string pattern or non-array input: empty
-    assert_eq!(run(r"[ 'a' ] NULL GREP"), ForthicValue::Array(vec![]));
-    assert_eq!(run(r"NULL 'a' GREP"), ForthicValue::Array(vec![]));
-}
-
-#[test]
-fn test_grep_v_keeps_non_matches_including_non_strings() {
-    assert_eq!(
-        run(r"[ 'a1' 42 'bb' ] '\d' GREP-V"),
-        ForthicValue::Array(vec![ForthicValue::Int(42), s("bb")]),
-        "deliberate asymmetry: -v keeps non-strings"
-    );
-    // Non-string pattern filters nothing
-    assert_eq!(
-        run(r"[ 'a' 42 ] NULL GREP-V"),
-        ForthicValue::Array(vec![s("a"), ForthicValue::Int(42)])
-    );
-}
-
-#[test]
-fn test_sed_replaces_per_element() {
-    assert_eq!(run(r"[ 'a1' 'b2' ] '\d' 'X' SED"), strs(&["aX", "bX"]));
-    // Non-strings pass through untouched
-    assert_eq!(
-        run(r"[ 'a1' 42 ] '\d' 'X' SED"),
-        ForthicValue::Array(vec![s("aX"), ForthicValue::Int(42)])
-    );
-    // Backref normalization matches RE-REPLACE
-    assert_eq!(run(r"[ 'ab' ] '(a)' '<$1>' SED"), strs(&["<a>b"]));
-}
-
-#[test]
-fn test_cut_extracts_a_field_per_line() {
-    assert_eq!(run("[ 'a:b:c' 'x:y' ] ':' 1 CUT"), strs(&["b", "y"]));
-    // Out-of-range field is NULL for that element
-    assert_eq!(
-        run("[ 'a:b' 'x' ] ':' 1 CUT"),
-        ForthicValue::Array(vec![s("b"), ForthicValue::Null])
-    );
-    // String field numbers coerce (ts Number('1'))
-    assert_eq!(run("[ 'a:b' ] ':' '1' CUT"), strs(&["b"]));
-    // Empty separator splits into chars
-    assert_eq!(run("[ 'ab' ] '' 1 CUT"), strs(&["b"]));
-    // Non-string elements yield NULL
-    assert_eq!(
-        run("[ 42 ] ':' 0 CUT"),
-        ForthicValue::Array(vec![ForthicValue::Null])
-    );
-}
+// GREP / GREP-V / SED / CUT are cut in v1.0 (use FILTER, RE-MATCH?, RE-REPLACE, SPLIT).
 
 // ===== INTERPOLATE =====
 

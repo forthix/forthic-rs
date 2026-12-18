@@ -66,7 +66,7 @@ fn test_to_str_int() {
     let module = StringModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">STR").unwrap();
+    let word = module.module().find_word("TO-STRING").unwrap();
     ctx.stack.push(ForthicValue::Int(42));
     word.execute(&mut ctx).unwrap();
 
@@ -81,7 +81,7 @@ fn test_to_str_bool() {
     let module = StringModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">STR").unwrap();
+    let word = module.module().find_word("TO-STRING").unwrap();
     ctx.stack.push(ForthicValue::Bool(true));
     word.execute(&mut ctx).unwrap();
 
@@ -162,7 +162,7 @@ fn test_strip() {
     let module = StringModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("STRIP").unwrap();
+    let word = module.module().find_word("TRIM").unwrap();
     ctx.stack
         .push(ForthicValue::String("  hello world  ".to_string()));
     word.execute(&mut ctx).unwrap();
@@ -285,46 +285,33 @@ fn test_replace() {
     );
 }
 
-// Constant Tests
+// /N, /R, /T are cut in v1.0 (use '\n', '\r', '\t' string escapes).
 
 #[test]
-fn test_newline() {
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
+fn test_join_and_concat_guiding_errors() {
+    use forthic::interpreter::Interpreter;
 
-    let word = module.module().find_word("/N").unwrap();
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(
-        ctx.stack.pop(),
-        Some(ForthicValue::String("\n".to_string()))
+    // #66: JOIN on a string hints CONCAT
+    let mut interp = Interpreter::standard("UTC");
+    let err = interp.run("'hello' ',' JOIN").unwrap_err();
+    assert!(
+        err.to_string().contains("list of strings") && err.to_string().contains("CONCAT"),
+        "got: {err}"
     );
-}
 
-#[test]
-fn test_carriage_return() {
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("/R").unwrap();
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(
-        ctx.stack.pop(),
-        Some(ForthicValue::String("\r".to_string()))
+    // #66: JOIN on nested array hints FLATTEN JOIN
+    let mut interp2 = Interpreter::standard("UTC");
+    let err2 = interp2.run("[ [ 'a' ] ] ',' JOIN").unwrap_err();
+    assert!(
+        err2.to_string().contains("FLATTEN JOIN"),
+        "got: {err2}"
     );
-}
 
-#[test]
-fn test_tab() {
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("/T").unwrap();
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(
-        ctx.stack.pop(),
-        Some(ForthicValue::String("\t".to_string()))
+    // #67: CONCAT on a record hints MERGE
+    let mut interp3 = Interpreter::standard("UTC");
+    let err3 = interp3.run("{ .a 1 } CONCAT").unwrap_err();
+    assert!(
+        err3.to_string().contains("MERGE"),
+        "got: {err3}"
     );
 }

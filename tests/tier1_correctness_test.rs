@@ -132,16 +132,36 @@ fn test_record_equality_is_structural() {
     );
 }
 
-// ===== 3. ANY with empty second array (ts #31) =====
+// ===== 3. ANY / ALL cut in v1.0 (use ANY? / ALL?) =====
 
 #[test]
-fn test_any_with_empty_second_array_is_false() {
-    // Nothing can match against an empty set (the old code returned true)
-    assert_eq!(run("[ 1 2 ] [ ] ANY"), ForthicValue::Bool(false));
-    assert_eq!(run("[ ] [ ] ANY"), ForthicValue::Bool(false));
-    assert_eq!(run("[ 1 2 ] [ 2 ] ANY"), ForthicValue::Bool(true));
-    // ALL over an empty items2 stays vacuously true (matches ts)
-    assert_eq!(run("[ 1 2 ] [ ] ALL"), ForthicValue::Bool(true));
+fn test_durations_and_ago() {
+    let d14 = run("14 DAYS");
+    assert_eq!(d14, ForthicValue::Duration(chrono::Duration::days(14)));
+    assert_eq!(
+        run("2 HOURS"),
+        ForthicValue::Duration(chrono::Duration::hours(2))
+    );
+    assert_eq!(
+        run("30 MINUTES"),
+        ForthicValue::Duration(chrono::Duration::minutes(30))
+    );
+    assert_eq!(
+        run("45 SECONDS"),
+        ForthicValue::Duration(chrono::Duration::seconds(45))
+    );
+    // 14 DAYS AGO returns a DateTime ~14 days before NOW
+    let ago = run("14 DAYS AGO");
+    match ago {
+        ForthicValue::DateTime(dt) => {
+            let delta = chrono::Utc::now() - dt.with_timezone(&chrono::Utc);
+            assert!(
+                (delta.num_days() - 14).abs() <= 1,
+                "expected ~14 days ago, got delta={delta:?}"
+            );
+        }
+        other => panic!("expected DateTime from 14 DAYS AGO, got {other:?}"),
+    }
 }
 
 // ===== 4. IntentionalStop keeps its identity and message (ts #26) =====

@@ -93,7 +93,7 @@ fn test_to_time_from_string() {
     let module = DateTimeModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">TIME").unwrap();
+    let word = module.module().find_word("TO-TIME").unwrap();
     ctx.stack.push(ForthicValue::String("14:30".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -111,7 +111,7 @@ fn test_to_time_am_pm() {
     let module = DateTimeModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">TIME").unwrap();
+    let word = module.module().find_word("TO-TIME").unwrap();
     ctx.stack.push(ForthicValue::String("2:30 PM".to_string()));
     word.execute(&mut ctx).unwrap();
 
@@ -129,7 +129,7 @@ fn test_to_date_from_string() {
     let module = DateTimeModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">DATE").unwrap();
+    let word = module.module().find_word("TO-DATE").unwrap();
     ctx.stack
         .push(ForthicValue::String("2024-01-15".to_string()));
     word.execute(&mut ctx).unwrap();
@@ -149,7 +149,7 @@ fn test_to_datetime_from_timestamp() {
     let module = DateTimeModule::new();
     let mut ctx = MockContext::new();
 
-    let word = module.module().find_word(">DATETIME").unwrap();
+    let word = module.module().find_word("TO-DATETIME").unwrap();
     ctx.stack.push(ForthicValue::Int(1700000000)); // Unix timestamp
     word.execute(&mut ctx).unwrap();
 
@@ -183,7 +183,7 @@ fn test_time_to_str() {
 
     let time = NaiveTime::from_hms_opt(14, 30, 0).unwrap();
 
-    let word = module.module().find_word("TIME>STR").unwrap();
+    let word = module.module().find_word("TIME-TO-STRING").unwrap();
     ctx.stack.push(ForthicValue::Time(time));
     word.execute(&mut ctx).unwrap();
 
@@ -200,7 +200,7 @@ fn test_date_to_str() {
 
     let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
 
-    let word = module.module().find_word("DATE>STR").unwrap();
+    let word = module.module().find_word("DATE-TO-STRING").unwrap();
     ctx.stack.push(ForthicValue::Date(date));
     word.execute(&mut ctx).unwrap();
 
@@ -232,7 +232,7 @@ fn test_to_timestamp() {
     let mut ctx = MockContext::new();
 
     // Create a specific datetime
-    let word_to_dt = module.module().find_word(">DATETIME").unwrap();
+    let word_to_dt = module.module().find_word("TO-DATETIME").unwrap();
     ctx.stack.push(ForthicValue::Int(1700000000));
     word_to_dt.execute(&mut ctx).unwrap();
 
@@ -346,12 +346,12 @@ fn test_roundtrip_date_to_string_and_back() {
     let original_date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
 
     // Convert to string
-    let to_str = module.module().find_word("DATE>STR").unwrap();
+    let to_str = module.module().find_word("DATE-TO-STRING").unwrap();
     ctx.stack.push(ForthicValue::Date(original_date));
     to_str.execute(&mut ctx).unwrap();
 
     // Convert back to date
-    let to_date = module.module().find_word(">DATE").unwrap();
+    let to_date = module.module().find_word("TO-DATE").unwrap();
     to_date.execute(&mut ctx).unwrap();
 
     let result = ctx.stack.pop().unwrap();
@@ -370,12 +370,12 @@ fn test_roundtrip_time_to_string_and_back() {
     let original_time = NaiveTime::from_hms_opt(14, 30, 0).unwrap();
 
     // Convert to string
-    let to_str = module.module().find_word("TIME>STR").unwrap();
+    let to_str = module.module().find_word("TIME-TO-STRING").unwrap();
     ctx.stack.push(ForthicValue::Time(original_time));
     to_str.execute(&mut ctx).unwrap();
 
     // Convert back to time
-    let to_time = module.module().find_word(">TIME").unwrap();
+    let to_time = module.module().find_word("TO-TIME").unwrap();
     to_time.execute(&mut ctx).unwrap();
 
     let result = ctx.stack.pop().unwrap();
