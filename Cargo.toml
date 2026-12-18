@@ -47,6 +47,10 @@ clap = { version = "4", features = ["derive"], optional = true }
 rustyline = { version = "12", optional = true }
 colored = { version = "2", optional = true }
 
+# Linux Landlock sandboxing (optional, Linux-only)
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = { version = "0.4", optional = true }
+
 [dev-dependencies]
 # Testing
 proptest = "1.0"
@@ -61,6 +65,8 @@ default = []
 cli = ["clap", "rustyline", "colored"]
 # JSON-RPC multi-runtime support (see plans/JSONRPC-PLAN.md)
 jsonrpc = ["dep:axum", "dep:http-body-util", "dep:subtle", "dep:tokio"]
+# Linux Landlock filesystem sandboxing (Phase 0 spike -> fxsh kernel enforcement)
+sandbox = ["dep:landlock"]
 
 [[bin]]
 name = "forthic-jsonrpc"
@@ -90,6 +96,10 @@ required-features = ["jsonrpc"]
 [[test]]
 name = "jsonrpc_hardening_test"
 required-features = ["jsonrpc"]
+
+[[test]]
+name = "landlock_spike_test"
+required-features = ["sandbox"]
 
 # Binary will be added in Phase 7
 # [[bin]]
