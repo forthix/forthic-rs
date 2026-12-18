@@ -93,7 +93,7 @@ fn test_rec() {
 }
 
 #[test]
-fn test_rec_at() {
+fn test_get() {
     let module = RecordModule::new();
     let mut ctx = MockContext::new();
 
@@ -101,7 +101,7 @@ fn test_rec_at() {
     rec.insert("name".to_string(), ForthicValue::String("Bob".to_string()));
     rec.insert("age".to_string(), ForthicValue::Int(25));
 
-    let word = module.module().find_word("REC@").unwrap();
+    let word = module.module().find_word("GET").unwrap();
     ctx.stack.push(ForthicValue::Record(rec));
     ctx.stack.push(ForthicValue::String("name".to_string()));
     word.execute(&mut ctx).unwrap();
@@ -113,7 +113,7 @@ fn test_rec_at() {
 }
 
 #[test]
-fn test_rec_at_nested() {
+fn test_get_nested() {
     let module = RecordModule::new();
     let mut ctx = MockContext::new();
 
@@ -123,7 +123,7 @@ fn test_rec_at_nested() {
     let mut rec = IndexMap::new();
     rec.insert("address".to_string(), ForthicValue::Record(inner_rec));
 
-    let word = module.module().find_word("REC@").unwrap();
+    let word = module.module().find_word("GET").unwrap();
     ctx.stack.push(ForthicValue::Record(rec));
     ctx.stack.push(ForthicValue::Array(vec![
         ForthicValue::String("address".to_string()),
@@ -138,7 +138,7 @@ fn test_rec_at_nested() {
 }
 
 #[test]
-fn test_set_rec() {
+fn test_set() {
     let module = RecordModule::new();
     let mut ctx = MockContext::new();
 
@@ -148,10 +148,11 @@ fn test_set_rec() {
         ForthicValue::String("Alice".to_string()),
     );
 
-    let word = module.module().find_word("<REC!").unwrap();
+    // Uniform `container path value SET` order
+    let word = module.module().find_word("SET").unwrap();
     ctx.stack.push(ForthicValue::Record(rec));
-    ctx.stack.push(ForthicValue::Int(30));
     ctx.stack.push(ForthicValue::String("age".to_string()));
+    ctx.stack.push(ForthicValue::Int(30));
     word.execute(&mut ctx).unwrap();
 
     let result = ctx.stack.pop().unwrap();
@@ -169,34 +170,9 @@ fn test_set_rec() {
 // Transform Tests
 
 #[test]
-fn test_relabel() {
+fn test_relabel_is_cut() {
     let module = RecordModule::new();
-    let mut ctx = MockContext::new();
-
-    let mut rec = IndexMap::new();
-    rec.insert("old1".to_string(), ForthicValue::Int(1));
-    rec.insert("old2".to_string(), ForthicValue::Int(2));
-
-    let word = module.module().find_word("RELABEL").unwrap();
-    ctx.stack.push(ForthicValue::Record(rec));
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::String("old1".to_string()),
-        ForthicValue::String("old2".to_string()),
-    ]));
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::String("new1".to_string()),
-        ForthicValue::String("new2".to_string()),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    let result = ctx.stack.pop().unwrap();
-    if let ForthicValue::Record(rec) = result {
-        assert_eq!(rec.get("new1"), Some(&ForthicValue::Int(1)));
-        assert_eq!(rec.get("new2"), Some(&ForthicValue::Int(2)));
-        assert_eq!(rec.get("old1"), None);
-    } else {
-        panic!("Expected record");
-    }
+    assert!(module.module().find_word("RELABEL").is_none());
 }
 
 #[test]
@@ -249,11 +225,10 @@ fn test_classic_rec_defaults_is_gone() {
 
 #[test]
 fn test_classic_del_is_gone() {
-    // Classic <DEL dropped when DELETE landed (Batch 3 schedule). Note the
-    // semantic upgrade: <DEL mutated in place; DELETE is copy-on-write.
     let module = RecordModule::new();
     assert!(module.module().find_word("<DEL").is_none());
-    assert!(module.module().find_word("DELETE").is_some());
+    assert!(module.module().find_word("DELETE").is_none());
+    assert!(module.module().find_word("DEL").is_some());
 }
 
 // Access Tests

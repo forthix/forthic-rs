@@ -158,7 +158,7 @@ fn test_slice_span_guard() {
 fn test_delete_preserves_order_of_remaining_entries() {
     // IndexMap's plain remove() is a swap_remove — deleting 'z' would move
     // 'm' to the front. DELETE's copy-on-write path uses shift_remove.
-    let rest = run(&format!("{ZAM} 'z' DELETE"));
+    let rest = run(&format!("{ZAM} 'z' DEL"));
     assert_eq!(record_keys(&rest), vec!["a", "m"]);
 }
 

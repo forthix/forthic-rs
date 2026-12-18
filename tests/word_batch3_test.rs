@@ -39,41 +39,52 @@ fn record_keys(value: &ForthicValue) -> Vec<String> {
 const USERS: &str = "[ [ [ 'name' 'alice' ] [ 'tags' [ 'a' 'b' ] ] ] REC \
                        [ [ 'name' 'bob' ] [ 'tags' [ 'c' ] ] ] REC ]";
 
-// ===== JQ@ =====
+// ===== GET =====
 
 #[test]
-fn test_jq_at_string_paths() {
+fn test_get_string_paths() {
     assert_eq!(
-        run("[ [ 'a' [ [ 'b' 7 ] ] REC ] ] REC 'a.b' JQ@"),
+        run("[ [ 'a' [ [ 'b' 7 ] ] REC ] ] REC 'a.b' GET"),
         ForthicValue::Int(7)
     );
-    assert_eq!(run(&format!("{USERS} '[0].name' JQ@")), s("alice"));
-    assert_eq!(run("[ 10 20 30 ] '[-1]' JQ@"), ForthicValue::Int(30));
+    assert_eq!(run(&format!("{USERS} '[0].name' GET")), s("alice"));
+    assert_eq!(run("[ 10 20 30 ] '[-1]' GET"), ForthicValue::Int(30));
     // Quoted keys for names with dots/brackets
     assert_eq!(
-        run("[ [ 'a.b' 5 ] ] REC '[\"a.b\"]' JQ@"),
+        run("[ [ 'a.b' 5 ] ] REC '[\"a.b\"]' GET"),
         ForthicValue::Int(5)
     );
 }
 
 #[test]
-fn test_jq_at_misses_are_null() {
-    assert_eq!(run("[ [ 'a' 1 ] ] REC 'zzz' JQ@"), ForthicValue::Null);
-    assert_eq!(run("[ [ 'a' 1 ] ] REC 'a.b.c' JQ@"), ForthicValue::Null);
-    assert_eq!(run("[ 1 ] '[9]' JQ@"), ForthicValue::Null);
-    assert_eq!(run("NULL 'a' JQ@"), ForthicValue::Null);
+fn test_get_misses_are_null() {
+    assert_eq!(run("[ [ 'a' 1 ] ] REC 'zzz' GET"), ForthicValue::Null);
+    assert_eq!(run("[ [ 'a' 1 ] ] REC 'a.b.c' GET"), ForthicValue::Null);
+    assert_eq!(run("[ 1 ] '[9]' GET"), ForthicValue::Null);
+    assert_eq!(run("NULL 'a' GET"), ForthicValue::Null);
 }
 
 #[test]
-fn test_jq_at_iterate_flattens_conditionally() {
+fn test_get_field_on_list_gives_guiding_error() {
+    // forthic-ts #64: reading a field from a list errors with [].field / [0].field hint
+    let err = run_err(&format!("{USERS} '.name' GET"));
+    let msg = err.to_string();
+    assert!(
+        msg.contains("list (length 2)") && msg.contains("[].name") && msg.contains("[0].name"),
+        "got: {msg}"
+    );
+}
+
+#[test]
+fn test_get_iterate_flattens_conditionally() {
     // Single []: one level of mapping, flat result
     assert_eq!(
-        run(&format!("{USERS} '[].name' JQ@")),
+        run(&format!("{USERS} '[].name' GET")),
         ForthicValue::Array(vec![s("alice"), s("bob")])
     );
     // .[].tags -> array of arrays (no later iterate)
     assert_eq!(
-        run(&format!("{USERS} '[].tags' JQ@")),
+        run(&format!("{USERS} '[].tags' GET")),
         ForthicValue::Array(vec![
             ForthicValue::Array(vec![s("a"), s("b")]),
             ForthicValue::Array(vec![s("c")]),
@@ -81,22 +92,22 @@ fn test_jq_at_iterate_flattens_conditionally() {
     );
     // .[].tags[] -> flattened
     assert_eq!(
-        run(&format!("{USERS} '[].tags[]' JQ@")),
+        run(&format!("{USERS} '[].tags[]' GET")),
         ForthicValue::Array(vec![s("a"), s("b"), s("c")])
     );
 }
 
 #[test]
-fn test_jq_at_array_paths_are_dynamic_keys() {
-    assert_eq!(run(&format!("{USERS} [ 0 'tags' 1 ] JQ@")), s("b"));
+fn test_get_array_paths_are_dynamic_keys() {
+    assert_eq!(run(&format!("{USERS} [ 0 'tags' 1 ] GET")), s("b"));
 }
 
 #[test]
-fn test_jq_at_record_index_uses_insertion_order() {
+fn test_get_record_index_uses_insertion_order() {
     // Documented divergence: ts indexes records by sorted keys; rs by
     // insertion order (z first here)
     assert_eq!(
-        run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC '[0]' JQ@"),
+        run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC '[0]' GET"),
         ForthicValue::Int(1)
     );
 }
@@ -104,19 +115,19 @@ fn test_jq_at_record_index_uses_insertion_order() {
 #[test]
 fn test_jq_path_strict_integer_parse() {
     // ts parseInt('1x') == 1 silently; rs errors (fixed by design)
-    let err = run_err("[ 1 2 ] '[1x]' JQ@");
+    let err = run_err("[ 1 2 ] '[1x]' GET");
     assert!(err.to_string().contains("invalid index"), "got: {err}");
 }
 
-// ===== JQ! =====
+// ===== SET (uniform `container path value` order) =====
 
 #[test]
-fn test_jq_set_deep_with_autocreate() {
+fn test_set_deep_with_autocreate() {
     // Missing intermediates auto-create by NEXT segment kind
-    let result = run("NULL 42 'a.b[0]' JQ!");
-    assert_eq!(run_code_on(&result, "'a.b' JQ@"), ints(&[42]));
+    let result = run("NULL 'a.b[0]' 42 SET");
+    assert_eq!(run_code_on(&result, "'a.b' GET"), ints(&[42]));
     // Existing values untouched elsewhere
-    let result = run("[ [ 'keep' 1 ] ] REC 2 'new' JQ!");
+    let result = run("[ [ 'keep' 1 ] ] REC 'new' 2 SET");
     assert_eq!(record_keys(&result), vec!["keep", "new"]);
 }
 
@@ -128,9 +139,9 @@ fn run_code_on(value: &ForthicValue, code: &str) -> ForthicValue {
 }
 
 #[test]
-fn test_jq_set_pads_arrays_with_null() {
+fn test_set_pads_arrays_with_null() {
     // ts leaves JS holes; rs pads explicitly
-    let result = run("[ 1 ] 9 '[3]' JQ!");
+    let result = run("[ 1 ] '[3]' 9 SET");
     assert_eq!(
         result,
         ForthicValue::Array(vec![
@@ -143,36 +154,36 @@ fn test_jq_set_pads_arrays_with_null() {
 }
 
 #[test]
-fn test_jq_set_rejects_iterate_and_bad_shapes() {
-    let err = run_err("[ [ 'a' 1 ] ] REC 5 'a[]' JQ!");
+fn test_set_rejects_iterate_and_bad_shapes() {
+    let err = run_err("[ [ 'a' 1 ] ] REC 'a[]' 5 SET");
     assert!(
         err.to_string().contains("[] iteration not supported"),
         "got: {err}"
     );
-    let err = run_err("[ 1 2 ] 5 'field' JQ!");
+    let err = run_err("[ 1 2 ] 'field' 5 SET");
     assert!(err.to_string().contains("cannot set field"), "got: {err}");
-    let err = run_err("[ 1 2 ] 5 '[-1]' JQ!");
+    let err = run_err("[ 1 2 ] '[-1]' 5 SET");
     assert!(err.to_string().contains("negative set index"), "got: {err}");
 }
 
 #[test]
-fn test_jq_set_empty_path_replaces_container() {
-    assert_eq!(run("[ 1 2 ] 42 '' JQ!"), ForthicValue::Int(42));
+fn test_set_empty_path_replaces_container() {
+    assert_eq!(run("[ 1 2 ] '' 42 SET"), ForthicValue::Int(42));
 }
 
-// ===== JQ-DEL =====
+// ===== DEL =====
 
 #[test]
-fn test_jq_del() {
-    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] REC 'a' JQ-DEL");
+fn test_del() {
+    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] REC 'a' DEL");
     assert_eq!(record_keys(&result), vec!["b"]);
     // Array delete shifts left
-    assert_eq!(run("[ 1 2 3 ] '[1]' JQ-DEL"), ints(&[1, 3]));
+    assert_eq!(run("[ 1 2 3 ] '[1]' DEL"), ints(&[1, 3]));
     // Missing paths: silent no-op
-    let result = run("[ [ 'a' 1 ] ] REC 'x.y.z' JQ-DEL");
+    let result = run("[ [ 'a' 1 ] ] REC 'x.y.z' DEL");
     assert_eq!(record_keys(&result), vec!["a"]);
     // Iterate rejected
-    let err = run_err("[ [ 'a' 1 ] ] REC '[]' JQ-DEL");
+    let err = run_err("[ [ 'a' 1 ] ] REC '[]' DEL");
     assert!(
         err.to_string().contains("not supported in delete"),
         "got: {err}"
@@ -189,7 +200,7 @@ fn test_merge_shallow_rec2_wins() {
         vec!["a", "b", "c"],
         "shared keys keep rec1's position"
     );
-    assert_eq!(run_code_on(&result, "'b' REC@"), ForthicValue::Int(20));
+    assert_eq!(run_code_on(&result, "'b' GET"), ForthicValue::Int(20));
     // Non-records coerce to empty
     let result = run("NULL [ [ 'x' 1 ] ] REC MERGE");
     assert_eq!(record_keys(&result), vec!["x"]);
@@ -228,19 +239,16 @@ fn test_has_key_is_presence_not_nonnull() {
 }
 
 #[test]
-fn test_delete_is_copy_on_write_flavor() {
-    let result = run("[ [ 'z' 1 ] [ 'a' 2 ] [ 'm' 3 ] ] REC 'z' DELETE");
+fn test_del_is_copy_on_write_flavor() {
+    let result = run("[ [ 'z' 1 ] [ 'a' 2 ] [ 'm' 3 ] ] REC 'z' DEL");
     assert_eq!(
         record_keys(&result),
         vec!["a", "m"],
         "order preserved (shift_remove)"
     );
-    // Arrays: negative wraps once; out-of-range is a no-op
-    assert_eq!(run("[ 1 2 3 ] -1 DELETE"), ints(&[1, 2]));
-    assert_eq!(run("[ 1 2 ] 9 DELETE"), ints(&[1, 2]));
-    // Non-integer array key errors (no ts NaN->0 splice surprise)
-    let err = run_err("[ 1 2 ] 'x' DELETE");
-    assert!(err.to_string().contains("integer index"), "got: {err}");
+    // Arrays: index delete
+    assert_eq!(run("[ 1 2 3 ] '[-1]' DEL"), ints(&[1, 2]));
+    assert_eq!(run("[ 1 2 ] '[9]' DEL"), ints(&[1, 2]));
 }
 
 // ===== REC>ENTRIES / ENTRIES>REC =====
@@ -270,5 +278,5 @@ fn test_entries_to_rec_validates_pairs() {
     // Duplicate keys: later wins, first position kept
     let rec = run("[ [ 'a' 1 ] [ 'b' 2 ] [ 'a' 9 ] ] ENTRIES>REC");
     assert_eq!(record_keys(&rec), vec!["a", "b"]);
-    assert_eq!(run_code_on(&rec, "'a' REC@"), ForthicValue::Int(9));
+    assert_eq!(run_code_on(&rec, "'a' GET"), ForthicValue::Int(9));
 }

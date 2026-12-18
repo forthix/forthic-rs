@@ -125,28 +125,36 @@ fn parse_string_path(path: &str) -> Result<Vec<PathSegment>, ForthicError> {
     Ok(segments)
 }
 
-/// Get the value at a path. Any miss is NULL. Iterate (`[]`) maps over the
+/// Get the value at a path. Missing record keys or out-of-bounds indices
+/// return NULL; reading a named field from a list errors with a guiding hint
+/// (`[].field` or `[0].field`, forthic-ts #64). Iterate (`[]`) maps over the
 /// container's items/values; when a LATER segment is also Iterate and a
-/// sub-result is an array, it splats (flattens one level) — so
-/// `.users[].name` is flat while `.[].tags` is an array of arrays.
-pub(crate) fn jq_get(container: &ForthicValue, segments: &[PathSegment]) -> ForthicValue {
+/// sub-result is an array, it splats (flattens one level).
+pub(crate) fn jq_get(
+    container: &ForthicValue,
+    segments: &[PathSegment],
+) -> Result<ForthicValue, ForthicError> {
     let Some((head, rest)) = segments.split_first() else {
-        return container.clone();
+        return Ok(container.clone());
     };
     match head {
         PathSegment::Field(name) => match container {
             ForthicValue::Record(rec) => match rec.get(name) {
                 Some(v) => jq_get(v, rest),
-                None => ForthicValue::Null,
+                None => Ok(ForthicValue::Null),
             },
-            _ => ForthicValue::Null,
+            ForthicValue::Array(arr) => Err(path_error(format!(
+                "GET cannot read field '{name}' from a list (length {}); use '[].{name}' to read from every item or '[0].{name}' for the first",
+                arr.len()
+            ))),
+            _ => Ok(ForthicValue::Null),
         },
         PathSegment::Index(n) => match container {
             ForthicValue::Array(arr) => {
                 let idx = normalize_index(*n, arr.len());
                 match idx {
                     Some(i) => jq_get(&arr[i], rest),
-                    None => ForthicValue::Null,
+                    None => Ok(ForthicValue::Null),
                 }
             }
             // Records index their entries in INSERTION order (ts sorts —
@@ -155,10 +163,10 @@ pub(crate) fn jq_get(container: &ForthicValue, segments: &[PathSegment]) -> Fort
                 let idx = normalize_index(*n, rec.len());
                 match idx.and_then(|i| rec.get_index(i)) {
                     Some((_, v)) => jq_get(v, rest),
-                    None => ForthicValue::Null,
+                    None => Ok(ForthicValue::Null),
                 }
             }
-            _ => ForthicValue::Null,
+            _ => Ok(ForthicValue::Null),
         },
         PathSegment::Iterate => {
             let items: Vec<ForthicValue> = match container {
@@ -172,14 +180,14 @@ pub(crate) fn jq_get(container: &ForthicValue, segments: &[PathSegment]) -> Fort
                 let sub = if rest.is_empty() {
                     item
                 } else {
-                    jq_get(&item, rest)
+                    jq_get(&item, rest)?
                 };
                 match sub {
                     ForthicValue::Array(inner) if later_iterate => out.extend(inner),
                     other => out.push(other),
                 }
             }
-            ForthicValue::Array(out)
+            Ok(ForthicValue::Array(out))
         }
     }
 }
@@ -206,12 +214,12 @@ pub(crate) fn jq_set(
     };
 
     match head {
-        PathSegment::Iterate => Err(path_error("JQ!: [] iteration not supported in set paths")),
+        PathSegment::Iterate => Err(path_error("SET: [] iteration not supported in set paths")),
         PathSegment::Field(name) => {
             let ForthicValue::Record(_) = container else {
                 if let ForthicValue::Array(_) = container {
                     return Err(path_error(format!(
-                        "JQ!: cannot set field '{name}' on an array"
+                        "SET: cannot set field '{name}' on an array"
                     )));
                 }
                 // Scalar/NULL intermediate: clobber with a record

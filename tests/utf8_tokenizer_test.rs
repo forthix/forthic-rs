@@ -119,7 +119,7 @@ fn test_multibyte_record_delimiters() {
 
 #[test]
 fn test_multibyte_record_keys_end_to_end() {
-    let value = run("[ [ 'ключ' 1 ] [ '鍵' 2 ] ] REC '鍵' REC@");
+    let value = run("[ [ 'ключ' 1 ] [ '鍵' 2 ] ] REC '鍵' GET");
     assert_eq!(value, ForthicValue::Int(2));
 }
 
@@ -192,7 +192,7 @@ fn test_mixed_multibyte_program() {
         .run(concat!(
             "# säge 🪚\n",
             ": 挨拶 'こんにちは' ;\n",
-            "[ [ 'clé' 挨拶 ] ] REC 'clé' REC@"
+            "[ [ 'clé' 挨拶 ] ] REC 'clé' GET"
         ))
         .unwrap();
     assert_eq!(
