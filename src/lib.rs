@@ -9,6 +9,8 @@
 // until then the size is an accepted trade-off.
 #![allow(clippy::result_large_err)]
 
+#[cfg(feature = "crystallize")]
+pub mod crystallize;
 pub mod errors;
 pub mod interpreter;
 #[cfg(feature = "jsonrpc")]
@@ -24,6 +26,8 @@ pub mod verify;
 pub mod word_options;
 
 // Re-export commonly used types
+#[cfg(feature = "crystallize")]
+pub use crystallize::{CrystallizeError, CrystallizeStore, CrystallizedEntry};
 pub use errors::{CodeLocation, ForthicError};
 pub use interpreter::{parse_requires, CompiledProgram, Interpreter, Stack};
 pub use literals::{CompiledBlock, ForthicValue};
@@ -43,6 +47,8 @@ pub use modules::standard::*;
 
 /// Prelude module for convenient imports
 pub mod prelude {
+    #[cfg(feature = "crystallize")]
+    pub use crate::crystallize::{CrystallizeError, CrystallizeStore, CrystallizedEntry};
     pub use crate::errors::{CodeLocation, ForthicError};
     pub use crate::interpreter::{parse_requires, CompiledProgram, Interpreter, Stack};
     pub use crate::literals::{CompiledBlock, ForthicValue, LiteralHandler};
