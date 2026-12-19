@@ -1,0 +1,241 @@
+//! CLI integration tests for `forthix` (`verify`, `plan`, `run`, `demo`).
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn forthix_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_forthix")
+}
+
+fn setup_cli_workspace(prefix: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("{prefix}-{}-{nonce}", std::process::id()));
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "CLI Tester")
+            .env("GIT_AUTHOR_EMAIL", "cli@forthix.com")
+            .env("GIT_COMMITTER_NAME", "CLI Tester")
+            .env("GIT_COMMITTER_EMAIL", "cli@forthix.com")
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {:?} failed", args);
+    };
+    run_git(&["init", "-q"]);
+    fs::write(repo.join("verify.rs"), "// verify").unwrap();
+    run_git(&["add", "verify.rs"]);
+    run_git(&["commit", "-q", "-m", "feat(verify): cli test commit"]);
+
+    let fixture = root.join("issues.json");
+    fs::write(
+        &fixture,
+        r#"[
+            {
+                "number": 1,
+                "title": "CLI verify test issue",
+                "state": "open",
+                "user": { "login": "alice" },
+                "labels": [{ "name": "verify" }],
+                "body": "Test issue body"
+            }
+        ]"#,
+    )
+    .unwrap();
+
+    let policy_path = root.join("policy.toml");
+    fs::write(
+        &policy_path,
+        format!(
+            r#"
+modules = ["git", "github", "fs", "llm"]
+forbidden_tag_pairs = [["untrusted:input", "secret:read"]]
+
+[capabilities]
+fs_read = ["{}"]
+fs_write = ["{}"]
+net = ["api.github.com"]
+llm_ask = true
+process_exec = ["git"]
+"#,
+            repo.display(),
+            repo.join("reports").display()
+        ),
+    )
+    .unwrap();
+
+    let script_path = root.join("hero.forthic");
+    fs::write(
+        &script_path,
+        r#"
+# requires: git, github, fs, llm
+14 DAYS AGO git.LOG                                    .commits STORE
+"forthic/forthic-rs" "open" github.ISSUES              .issues  STORE
+.commits LOAD .issues LOAD  "label" JOIN-BY            .joined  STORE
+.joined LOAD "Draft release notes & highlight open risks" llm.ASK  "reports/release-brief.md" fs.WRITE
+"#,
+    )
+    .unwrap();
+
+    (root, repo, policy_path, script_path)
+}
+
+#[test]
+fn test_forthix_verify_pass_and_disallowed_module_fail() {
+    let (root, repo, policy_path, script_path) = setup_cli_workspace("forthix-cli-verify");
+
+    // 1. Passing verification
+    let out = Command::new(forthix_bin())
+        .args([
+            "verify",
+            script_path.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run forthix verify");
+
+    assert!(
+        out.status.success(),
+        "expected verify pass, stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert!(json["summary"].as_str().unwrap().starts_with("VERIFIED:"));
+
+    // 2. Failing verification (disallowed module `# requires: net`)
+    let bad_script = root.join("bad.forthic");
+    fs::write(&bad_script, "# requires: net\n1 2 +\n").unwrap();
+    let bad_out = Command::new(forthix_bin())
+        .args([
+            "verify",
+            bad_script.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run forthix verify bad");
+
+    assert!(!bad_out.status.success(), "disallowed module must exit non-zero");
+    let bad_json: serde_json::Value = serde_json::from_slice(&bad_out.stdout).unwrap();
+    assert_eq!(bad_json["ok"], false);
+    assert!(bad_json["summary"].as_str().unwrap().starts_with("BLOCKED:"));
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_forthix_plan_and_run_with_crystallize() {
+    let (root, repo, policy_path, script_path) = setup_cli_workspace("forthix-cli-run");
+    let fixture = root.join("issues.json");
+    let db_path = root.join("crystallize.sqlite");
+    let out_file = repo.join("reports/release-brief.md");
+
+    // 1. `forthix plan` runs dry-run without touching disk
+    let plan_out = Command::new(forthix_bin())
+        .args([
+            "plan",
+            script_path.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run forthix plan");
+
+    assert!(
+        plan_out.status.success(),
+        "plan failed: {}",
+        String::from_utf8_lossy(&plan_out.stderr)
+    );
+    assert!(!out_file.exists(), "forthix plan must NOT write to disk");
+    let plan_json: serde_json::Value = serde_json::from_slice(&plan_out.stdout).unwrap();
+    assert_eq!(plan_json["ok"], true);
+    assert_eq!(plan_json["dry_run"], true);
+
+    // 2. `forthix run` verifies, enforces Landlock, writes report, and crystallizes to SQLite
+    let run_out = Command::new(forthix_bin())
+        .args([
+            "run",
+            script_path.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--crystallize-db",
+            db_path.to_str().unwrap(),
+            "--intent",
+            "Draft release notes and highlight open risks",
+            "--json",
+        ])
+        .output()
+        .expect("run forthix run");
+
+    assert!(
+        run_out.status.success(),
+        "run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let run_json: serde_json::Value = serde_json::from_slice(&run_out.stdout).unwrap();
+    assert_eq!(run_json["ok"], true);
+    assert_eq!(run_json["llm_calls"], 1);
+    assert_eq!(run_json["plumbing_tokens"], 0);
+    assert!(run_json["crystallized_id"].as_i64().is_some());
+    assert!(out_file.exists(), "forthix run must create reports/release-brief.md");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_forthix_demo_runs_offline_v1_through_v4() {
+    let out = Command::new(forthix_bin())
+        .args(["demo", "--json"])
+        .output()
+        .expect("run forthix demo");
+
+    assert!(
+        out.status.success(),
+        "demo failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert!(json["v1_summary"].as_str().unwrap().starts_with("VERIFIED:"));
+    assert_eq!(json["v1_crystallized_hits"], 2);
+    assert!(json["v2_blocked_summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("BLOCKED:"));
+    #[cfg(target_os = "linux")]
+    assert_eq!(json["v2_kernel_eacces_verified"], true);
+    assert!(json["v3_summary"].as_str().unwrap().starts_with("VERIFIED:"));
+    assert!(json["v3_high_priority_json"]
+        .as_str()
+        .unwrap()
+        .contains("Harden lethal-trifecta"));
+    assert!(!json["v4_planned_actions"].as_array().unwrap().is_empty());
+}

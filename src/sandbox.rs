@@ -101,11 +101,78 @@ pub fn enforce_capabilities(caps: &CapabilitySet) -> Result<SandboxStatus, Sandb
                     .add_rule(PathBeneath::new(fd, AccessFs::from_write(abi)))
                     .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
             }
-            // Non-filesystem capabilities are governed by static verification
-            // and runtime hooks (future network/seccomp layers consume these).
-            Capability::Net(_)
-            | Capability::LlmAsk
-            | Capability::ProcessExec(_)
+            Capability::ProcessExec(_) => {
+                // Allow read+exec of standard OS binary/library paths so an allowlisted
+                // subprocess (e.g. `git`) can load shared libraries without exposing user
+                // home directories, secrets, or write permissions.
+                for sys_path in [
+                    "/usr",
+                    "/bin",
+                    "/lib",
+                    "/lib64",
+                    "/etc/ld.so.cache",
+                    "/etc/ld.so.conf",
+                    "/etc/ld.so.conf.d",
+                    "/etc/gitconfig",
+                ] {
+                    let p = Path::new(sys_path);
+                    if !p.exists() {
+                        continue;
+                    }
+                    let access = if p.is_file() {
+                        AccessFs::ReadFile.into()
+                    } else {
+                        AccessFs::from_read(abi)
+                    };
+                    if let Ok(fd) = PathFd::new(p) {
+                        ruleset = ruleset
+                            .add_rule(PathBeneath::new(fd, access))
+                            .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
+                    }
+                }
+                // Subprocess spawning (`Stdio::null()`) opens `/dev/null`.
+                if let Ok(fd) = PathFd::new("/dev/null") {
+                    let dev_null_access = AccessFs::ReadFile | AccessFs::WriteFile;
+                    ruleset = ruleset
+                        .add_rule(PathBeneath::new(fd, dev_null_access))
+                        .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
+                }
+            }
+            Capability::Net(_) => {
+                // Allow read-only DNS & system CA bundle paths when network access is granted.
+                for net_path in [
+                    "/etc/resolv.conf",
+                    "/etc/hosts",
+                    "/etc/nsswitch.conf",
+                    "/etc/ssl",
+                    "/etc/pki",
+                ] {
+                    let p = Path::new(net_path);
+                    if !p.exists() {
+                        continue;
+                    }
+                    let access = if p.is_file() {
+                        AccessFs::ReadFile.into()
+                    } else {
+                        AccessFs::from_read(abi)
+                    };
+                    if let Ok(fd) = PathFd::new(p) {
+                        ruleset = ruleset
+                            .add_rule(PathBeneath::new(fd, access))
+                            .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
+                    }
+                }
+                // Subprocess spawning (`Stdio::null()`) opens `/dev/null`.
+                if let Ok(fd) = PathFd::new("/dev/null") {
+                    let dev_null_access = AccessFs::ReadFile | AccessFs::WriteFile;
+                    ruleset = ruleset
+                        .add_rule(PathBeneath::new(fd, dev_null_access))
+                        .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
+                }
+            }
+            // Other non-filesystem capabilities are governed by static verification
+            // and runtime hooks.
+            Capability::LlmAsk
             | Capability::Stdout
             | Capability::Meta
             | Capability::Custom(_) => {}

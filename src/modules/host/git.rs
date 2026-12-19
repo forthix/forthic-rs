@@ -22,6 +22,17 @@ const HERO_FLOW_PATTERN: &str = r#"# requires: git, github, fs, llm
 
 const COMMIT_DELIMITER: &str = "---FORTHIC-GIT-COMMIT---";
 
+/// Prefer an absolute system `git` binary so Landlock-confined threads do not
+/// hit `EACCES` searching user `$PATH` directories (and to avoid `$PATH` hijacking).
+fn resolve_git_binary() -> &'static str {
+    for candidate in ["/usr/bin/git", "/bin/git", "/usr/local/bin/git"] {
+        if std::path::Path::new(candidate).exists() {
+            return candidate;
+        }
+    }
+    "git"
+}
+
 /// Configuration for the immutable `git` host capability module.
 #[derive(Debug, Clone)]
 pub struct GitHostConfig {
@@ -103,7 +114,9 @@ impl Word for GitLogWord {
         };
 
         let format_arg = format!("--format={COMMIT_DELIMITER}%n%H%n%an%n%aI%n%s");
-        let output = Command::new("git")
+        let output = Command::new(resolve_git_binary())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .arg("-C")
             .arg(&self.config.repo_dir)
             .arg("log")
