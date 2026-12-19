@@ -1008,6 +1008,11 @@ impl Module {
             .collect()
     }
 
+    /// Read-only slice of all words registered in this module (including imported host words).
+    pub fn words(&self) -> &[Arc<dyn Word>] {
+        &self.words
+    }
+
     pub fn exportable_words(&self) -> Vec<Arc<dyn Word>> {
         self.words
             .iter()

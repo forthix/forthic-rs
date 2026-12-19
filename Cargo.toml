@@ -125,6 +125,10 @@ required-features = ["cli"]
 name = "forthix_cli_test"
 required-features = ["cli"]
 
+[[test]]
+name = "forthix_mcp_test"
+required-features = ["cli"]
+
 # Binary will be added in Phase 7
 # [[bin]]
 # name = "forthic"

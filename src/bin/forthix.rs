@@ -24,7 +24,7 @@ use forthic::{ForthicError, Interpreter, Module};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
@@ -109,6 +109,24 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Run a drop-in stdio JSON-RPC 2.0 MCP server exposing forthix_vocab, forthix_verify, forthix_run
+    Mcp {
+        /// Path to the policy TOML file
+        #[arg(long)]
+        policy: PathBuf,
+        /// Repository / workspace root (defaults to ".")
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Optional GitHub issues JSON fixture path for offline replay
+        #[arg(long)]
+        fixture: Option<PathBuf>,
+        /// Optional SQLite crystallization store path for 0-token repeat runs
+        #[arg(long)]
+        crystallize_db: Option<PathBuf>,
+        /// Skip Linux Landlock enforcement
+        #[arg(long)]
+        no_sandbox: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -148,6 +166,19 @@ fn main() -> ExitCode {
             json,
         ),
         Commands::Demo { json } => cmd_demo(json),
+        Commands::Mcp {
+            policy,
+            repo,
+            fixture,
+            crystallize_db,
+            no_sandbox,
+        } => cmd_mcp(
+            &policy,
+            repo.as_deref(),
+            fixture.as_deref(),
+            crystallize_db.as_deref(),
+            no_sandbox,
+        ),
     }
 }
 
@@ -835,4 +866,395 @@ TO-JSON "reports/high-priority.json" fs.WRITE
     }
 
     ExitCode::SUCCESS
+}
+
+// ========================================
+// Subcommand 5: `forthix mcp` (Stdio MCP Server)
+// ========================================
+
+fn cmd_mcp(
+    policy_path: &Path,
+    repo: Option<&Path>,
+    fixture: Option<&Path>,
+    crystallize_db: Option<&Path>,
+    no_sandbox: bool,
+) -> ExitCode {
+    let policy = match load_policy(policy_path) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("forthix mcp error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let repo_dir = repo.unwrap_or_else(|| Path::new(".")).to_path_buf();
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let req: serde_json::Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                let _ = writeln!(stdout, "{err_resp}");
+                let _ = stdout.flush();
+                continue;
+            }
+        };
+
+        // Notifications have no `id` and must not receive a response.
+        let Some(id) = req.get("id").cloned() else {
+            continue;
+        };
+
+        let method = req
+            .get("method")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let params = req
+            .get("params")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+
+        let resp = match method {
+            "initialize" => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": { "tools": {} },
+                    "serverInfo": {
+                        "name": "forthix",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }
+            }),
+            "ping" => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {}
+            }),
+            "tools/list" => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": mcp_tool_definitions()
+                }
+            }),
+            "tools/call" => {
+                let name = params
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let (payload, is_error) = match name {
+                    "forthix_vocab" => (mcp_tool_vocab(&repo_dir, fixture, &policy), false),
+                    "forthix_verify" => mcp_tool_verify(&repo_dir, fixture, &policy, &args),
+                    "forthix_run" => mcp_tool_run(
+                        &repo_dir,
+                        fixture,
+                        &policy,
+                        crystallize_db,
+                        no_sandbox,
+                        &args,
+                    ),
+                    other => (
+                        serde_json::json!({ "ok": false, "error": format!("Unknown tool: {other}") }),
+                        true,
+                    ),
+                };
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{
+                            "type": "text",
+                            "text": serde_json::to_string_pretty(&payload).unwrap()
+                        }],
+                        "isError": is_error
+                    }
+                })
+            }
+            _ => serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Method not found: {method}") }
+            }),
+        };
+
+        if writeln!(stdout, "{resp}").is_err() || stdout.flush().is_err() {
+            break;
+        }
+    }
+
+    ExitCode::SUCCESS
+}
+
+fn mcp_tool_definitions() -> serde_json::Value {
+    serde_json::json!([
+        {
+            "name": "forthix_vocab",
+            "description": "Return active policy-allowed Forthic v1.0 host modules and auto-generated LiftingMeta (descriptions, examples, signatures, and 4-line flow pattern).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "forthix_verify",
+            "description": "Compile and statically verify a Forthic v1.0 pipeline against the active policy before executing a single word.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Forthic v1.0 script (with static # requires: header)" }
+                },
+                "required": ["code"]
+            }
+        },
+        {
+            "name": "forthix_run",
+            "description": "Verify, enforce Linux Landlock, execute a Forthic v1.0 pipeline (or replay a crystallized pipeline by intent), and return a structured Per-Run Receipt.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string", "description": "Forthic v1.0 script to execute (optional if intent hits CrystallizeStore)" },
+                    "intent": { "type": "string", "description": "Natural-language intent for crystallization lookup/save" },
+                    "dry_run": { "type": "boolean", "description": "Preview planned writes/LLM calls without touching disk" }
+                }
+            }
+        }
+    ])
+}
+
+fn mcp_tool_vocab(repo: &Path, fixture: Option<&Path>, policy: &Policy) -> serde_json::Value {
+    let interp = build_interpreter(repo, fixture, policy);
+    let app = interp.get_app_module();
+    let allowed_modules: Vec<String> = policy.modules.iter().cloned().collect();
+
+    let mut words = Vec::new();
+    let mut flow_pattern: Option<String> = None;
+
+    for mod_name in &allowed_modules {
+        let prefix = format!("{mod_name}.");
+        for word in app.words() {
+            let word_name = word.name();
+            if word_name.starts_with(&prefix) {
+                let lifting = word.lifting();
+                if flow_pattern.is_none() {
+                    flow_pattern = lifting.flow_pattern.clone();
+                }
+                words.push(serde_json::json!({
+                    "name": word_name,
+                    "signature": word.signature(),
+                    "capabilities": word.capabilities().iter().map(format_capability).collect::<Vec<_>>(),
+                    "tags": word.properties().tags,
+                    "description": lifting.description,
+                    "examples": lifting.examples,
+                }));
+            }
+        }
+    }
+    words.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+
+    serde_json::json!({
+        "ok": true,
+        "modules": allowed_modules,
+        "flow_pattern": flow_pattern,
+        "words": words,
+    })
+}
+
+fn mcp_tool_verify(
+    repo: &Path,
+    fixture: Option<&Path>,
+    policy: &Policy,
+    args: &serde_json::Value,
+) -> (serde_json::Value, bool) {
+    let Some(code) = args.get("code").and_then(serde_json::Value::as_str) else {
+        return (
+            serde_json::json!({ "ok": false, "error": "Missing required argument 'code'" }),
+            true,
+        );
+    };
+    let interp = build_interpreter(repo, fixture, policy);
+    let program = match interp.compile(code) {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                serde_json::json!({ "ok": false, "stage": "compile", "error": e.to_string() }),
+                true,
+            );
+        }
+    };
+    let report = verify(&program, policy);
+    let ok = report.ok;
+    (serde_json::to_value(&report).unwrap(), !ok)
+}
+
+fn mcp_tool_run(
+    repo: &Path,
+    fixture: Option<&Path>,
+    policy: &Policy,
+    crystallize_db: Option<&Path>,
+    no_sandbox: bool,
+    args: &serde_json::Value,
+) -> (serde_json::Value, bool) {
+    let dry_run = args
+        .get("dry_run")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let intent = args.get("intent").and_then(serde_json::Value::as_str);
+    let mut crystallized_hit = false;
+    let mut crystallized_id: Option<i64> = None;
+
+    // Resolve code: explicit `code`, or 0-token lookup from CrystallizeStore by `intent`.
+    let code = match args.get("code").and_then(serde_json::Value::as_str) {
+        Some(c) if !c.trim().is_empty() => c.to_string(),
+        _ => match (intent, crystallize_db) {
+            (Some(intent_q), Some(db_path)) => {
+                match CrystallizeStore::open(db_path)
+                    .and_then(|s| s.lookup(intent_q, &policy.modules, 1))
+                {
+                    Ok(mut entries) if !entries.is_empty() => {
+                        let entry = entries.remove(0);
+                        if let Ok(s) = CrystallizeStore::open(db_path) {
+                            let _ = s.record_hit(entry.id);
+                        }
+                        crystallized_hit = true;
+                        crystallized_id = Some(entry.id);
+                        entry.forthic_pipeline
+                    }
+                    Ok(_) => {
+                        return (
+                            serde_json::json!({
+                                "ok": false,
+                                "error": format!("No crystallized pipeline matched intent '{intent_q}' within allowed modules")
+                            }),
+                            true,
+                        );
+                    }
+                    Err(e) => {
+                        return (
+                            serde_json::json!({ "ok": false, "error": format!("Crystallize lookup failed: {e}") }),
+                            true,
+                        );
+                    }
+                }
+            }
+            _ => {
+                return (
+                    serde_json::json!({ "ok": false, "error": "Provide 'code' (or 'intent' with --crystallize-db)" }),
+                    true,
+                );
+            }
+        },
+    };
+
+    let repo_owned = repo.to_path_buf();
+    let fixture_owned = fixture.map(Path::to_path_buf);
+    let policy_owned = policy.clone();
+    let code_for_thread = code.clone();
+
+    let worker = std::thread::spawn(move || {
+        let mut interp = build_interpreter(&repo_owned, fixture_owned.as_deref(), &policy_owned);
+        let program = interp
+            .compile(&code_for_thread)
+            .map_err(|e| (None, format!("compile failed: {e}")))?;
+        let report = verify(&program, &policy_owned);
+        if !report.ok {
+            return Err((Some(report), "verification failed".to_string()));
+        }
+
+        let sandbox_status = if no_sandbox || dry_run {
+            SandboxStatus::NotEnforced
+        } else {
+            let mut caps = report.capabilities.clone();
+            if let Some(ref fpath) = fixture_owned {
+                caps.insert(Capability::FsRead(fpath.clone()));
+            }
+            enforce_capabilities(&caps)
+                .map_err(|e| (Some(report.clone()), format!("sandbox failed: {e}")))?
+        };
+
+        let trace = Arc::new(VecTraceSink::new());
+        interp.set_trace_sink(Some(trace.clone()));
+        if dry_run {
+            interp.set_exec_context(ExecContext::new().with_dry_run(true));
+        }
+
+        interp
+            .execute_compiled(&program)
+            .map_err(|e| (Some(report.clone()), format!("execution failed: {e}")))?;
+
+        let stack_top = interp.stack_peek().map(|v| format!("{v:?}"));
+        let steps = interp.exec_context().steps();
+        let llm_calls = interp.exec_context().llm_calls();
+        Ok((report, sandbox_status, steps, llm_calls, stack_top, trace.events()))
+    });
+
+    match worker.join() {
+        Err(_) => (
+            serde_json::json!({ "ok": false, "error": "execution worker thread panicked" }),
+            true,
+        ),
+        Ok(Err((Some(report), msg))) => (
+            serde_json::json!({ "ok": false, "error": msg, "verify": report }),
+            true,
+        ),
+        Ok(Err((None, msg))) => (
+            serde_json::json!({ "ok": false, "error": msg }),
+            true,
+        ),
+        Ok(Ok((report, sandbox, steps, llm_calls, stack_top, events))) => {
+            if !dry_run && !crystallized_hit {
+                if let (Some(intent_label), Some(db_path)) = (intent, crystallize_db) {
+                    let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
+                    if let Ok(store) = CrystallizeStore::open(db_path) {
+                        if let Ok(id) =
+                            store.save(intent_label, &vocabs, &code, &report.capabilities)
+                        {
+                            crystallized_id = Some(id);
+                        }
+                    }
+                }
+            }
+            let actions: Vec<String> = events
+                .iter()
+                .filter_map(|e| e.detail.as_ref().map(|d| format!("{} -> {d}", e.word)))
+                .collect();
+            (
+                serde_json::json!({
+                    "ok": true,
+                    "dry_run": dry_run,
+                    "verify": report,
+                    "sandbox": sandbox,
+                    "steps": steps,
+                    "llm_calls": llm_calls,
+                    "plumbing_tokens": 0,
+                    "crystallized_hit": crystallized_hit,
+                    "crystallized_id": crystallized_id,
+                    "stack_top": stack_top,
+                    "actions": actions,
+                }),
+                false,
+            )
+        }
+    }
 }
