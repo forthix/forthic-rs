@@ -217,8 +217,8 @@ impl BooleanModule {
         // IN, dropped per the no-aliases decision
         register_words!(module, {
             "CONTAINS?" => Self::word_contains_q,
-                "( haystack:any[] needle:any -- bool:boolean )",
-                "Check if haystack array contains needle. Container-first arg order.";
+                "( haystack:any needle:any -- bool:boolean )",
+                "Polymorphic membership (container-first): array element, record key presence (even if value is null), or string substring.";
             "ANY?" => Self::word_any_q,
                 "( bools:boolean[] -- result:boolean )",
                 "Returns true if any element of the array is truthy. False for empty array.";
@@ -228,16 +228,31 @@ impl BooleanModule {
         });
     }
 
-    /// CONTAINS?: ( haystack:any[] needle -- bool ) — container-first arg
-    /// order (ts canonical; classic IN was item-first). Non-array haystack
-    /// is false, not an error. Membership uses values_equal (structural);
-    /// ts .includes is === — identical for scalars, a documented corner
-    /// for records.
+    /// CONTAINS?: ( haystack needle -- bool ) — polymorphic container-first check:
+    /// - Array: structural element membership
+    /// - Record: key presence (even when value is null)
+    /// - String: substring match
     fn word_contains_q(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let needle = context.stack_pop()?;
         let haystack = context.stack_pop()?;
         let result = match haystack {
             ForthicValue::Array(arr) => arr.iter().any(|v| Self::values_equal(v, &needle)),
+            ForthicValue::Record(rec) => {
+                let key = match &needle {
+                    ForthicValue::String(s) | ForthicValue::DotSymbol(s) => Some(s.clone()),
+                    ForthicValue::Int(i) => Some(i.to_string()),
+                    ForthicValue::Float(f) => Some(f.to_string()),
+                    ForthicValue::Bool(b) => Some(b.to_string()),
+                    _ => None,
+                };
+                key.map(|k| rec.contains_key(&k)).unwrap_or(false)
+            }
+            ForthicValue::String(s) => match &needle {
+                ForthicValue::String(sub) | ForthicValue::DotSymbol(sub) => {
+                    s.contains(sub.as_str())
+                }
+                _ => false,
+            },
             _ => false,
         };
         context.stack_push(ForthicValue::Bool(result));

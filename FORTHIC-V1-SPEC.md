@@ -41,7 +41,7 @@
 
 ### Conversions & Naming Conventions
 - **Explicit `TO-` / `FROM-` verbs** instead of `>` / `<` punctuation (`TO-STRING` polymorphic with `{ .digits n } ~>`, `TO-JSON` with `{ .pretty true } ~>`, `FROM-JSON`, `TO-INT`, `TO-FLOAT`, `TO-DATE`, `TO-DATETIME`).
-- **Predicates always end in `?`** (`HAS-KEY?`, `EMPTY?`, `ANY?`, `ALL?`, `CONTAINS?`, `OK?`, `ERROR?`, `STARTS-WITH?`, `ENDS-WITH?`, `RE-MATCH?`).
+- **Predicates always end in `?`** (`EMPTY?`, `ANY?`, `ALL?`, `CONTAINS?` *(arrays/records/strings)*, `OK?`, `ERROR?`, `STARTS-WITH?`, `ENDS-WITH?`, `RE-MATCH?`), paired with `TYPE-OF`.
 
 ### Literals, Strings & LLM-Guiding Errors *(Adopted from `forthic-ts` v0.17–v0.25)*
 - **Record Literals (`{ .key value ... }`):** Strictly alternating `.dot-symbol` key / value pairs (no bare boolean flags); mismatched `[`/`]` vs. `{`/`}` delimiters and keys consumed by words inside `{ ... }` fail loudly at parse/close time.
@@ -57,16 +57,16 @@
 ## 3. Locked Standard Core Wordset (~85 Words, Pure `∅` Unless Noted)
 
 - **Core & Control Flow:**
-  `IF`, `WHEN`, `DEFAULT`, `TRY`, `OK?`, `ERROR?`, `UNWRAP` *(opt: `.default`)*, `STORE`, `LOAD`, `DUP`, `DROP`, `SWAP`, `NULL`, `~>`, `INTERPOLATE`, `PRINT` *(cap: `write(stdout)`)*
+  `IF`, `WHEN`, `DEFAULT`, `TRY`, `OK?`, `ERROR?`, `UNWRAP` *(opt: `.default`)*, `STORE`, `LOAD`, `DUP`, `DROP`, `SWAP`, `NULL`, `TYPE-OF`, `EMPTY?`, `~>`, `INTERPOLATE`, `PRINT` *(cap: `write(stdout)`)*
   *(Cut: `IF-RUN`, `DEFAULT-RUN`, `VARIABLES`, `!`, `@`, `USE-MODULES`, `MODULE`, `END-MODULE`, `APP-MODULE`, `CLOSURE`, `CLOSURE?`, `CLOSURE-CODE`, `>LITERAL`, `CODE>`, `>CODE`, `GENSYM`, `INTERPOLATE-CODE`. Arbitrary string `RUN` cut/gated behind `meta`.)*
-- **Boolean & Type Predicates:**
-  `==`, `!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `NOT`, `ANY?`, `ALL?`, `CONTAINS?`, `EMPTY?`, `ARRAY?`, `RECORD?`, `STRING?`, `NUMBER?`, `NULL?`
+- **Boolean & Membership:**
+  `==`, `!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `NOT`, `ANY?`, `ALL?`, `CONTAINS?` *(arrays/records/strings)*, `TO-BOOL`
 - **Collections & Deck 25 Data Shapes:**
   - *Polymorphic size:* `COUNT` *(arrays, strings, records — cuts `LENGTH`, `STR-LENGTH`)*
   - *Deck 25 shapes:* `FILTER` *(equalizer)*, `MAP` *(functor)*, `EACH` *(side-effecting loop)*, `ZIP` *(product)*, `GROUP-BY` *(fibers — accepts field name or block)*, `INDEX-BY` *(lossless 1-to-1 fiber / collision test, Deck 25.15)*, `JOIN-BY` *(pullback)*, `MERGE-BY` *(pushout)*, `GLUE` *(strict sheaf merge — errors on overlapping key disagreement, Deck 25.16)*, `REDUCE` *(algebra/rollup)*, `FLATTEN`
   - *Convenience:* `FIRST`, `LAST`, `NTH`, `TAKE`, `SKIP`, `SLICE`, `SORT` *(opts: `.by`, `.desc`)*, `UNIQUE` *(opt: `.by`)*, `FIND`, `REVERSE`, `APPEND`, `UNION`, `INTERSECTION`, `DIFFERENCE`, `RANGE`
 - **Records & JSON:**
-  `GET`, `SET`, `DEL`, `PICK`, `OMIT`, `KEYS`, `VALUES`, `HAS-KEY?`, `MERGE`, `TO-ENTRIES`, `FROM-ENTRIES`, `TO-JSON`, `FROM-JSON`
+  `GET`, `SET`, `DEL`, `PICK`, `OMIT`, `KEYS`, `VALUES`, `MERGE`, `TO-ENTRIES`, `FROM-ENTRIES`, `TO-JSON`, `FROM-JSON`
 - **Strings:**
   `SPLIT`, `JOIN`, `TRIM`, `LOWERCASE`, `UPPERCASE`, `STARTS-WITH?`, `ENDS-WITH?`, `REPLACE` *(opt: `.regex`)*, `RE-MATCH?`, `RE-MATCH` *(opt: `.all`)*, `TO-STRING` *(opt: `.digits`)*
   *(Cut: `GREP`, `GREP-V`, `SED`, `CUT`, `STRIP`, `/N`, `/T`)*

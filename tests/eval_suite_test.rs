@@ -59,11 +59,11 @@ fn test_eval_suite_live_pass2_hint_recovery_loop() {
 
     // Deterministic mock model:
     // - On Attempt 1 for any task, intentionally emits legacy `LENGTH` (triggers CompileError + hint `use polymorphic 'COUNT'`).
-    // - On Attempt 2 (when prompt contains "use polymorphic 'COUNT'"), emits valid v1.0 for task 04 (`14 DAYS AGO NULL? NOT`).
+    // - On Attempt 2 (when prompt contains "use polymorphic 'COUNT'"), emits valid v1.0 for task 04 (`14 DAYS AGO TYPE-OF "datetime" ==`).
     let mock_cmd = r#"
         input=$(cat)
         if echo "$input" | grep -q "use polymorphic 'COUNT'"; then
-            echo "14 DAYS AGO NULL? NOT"
+            echo '14 DAYS AGO TYPE-OF "datetime" =='
         else
             echo "[ 1 2 3 ] LENGTH"
         fi

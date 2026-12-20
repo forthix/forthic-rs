@@ -228,14 +228,14 @@ fn test_pick_and_omit() {
 #[test]
 fn test_has_key_is_presence_not_nonnull() {
     assert_eq!(
-        run("[ [ 'a' NULL ] ] FROM-ENTRIES 'a' HAS-KEY?"),
+        run("[ [ 'a' NULL ] ] FROM-ENTRIES 'a' CONTAINS?"),
         ForthicValue::Bool(true)
     );
     assert_eq!(
-        run("[ [ 'a' 1 ] ] FROM-ENTRIES 'z' HAS-KEY?"),
+        run("[ [ 'a' 1 ] ] FROM-ENTRIES 'z' CONTAINS?"),
         ForthicValue::Bool(false)
     );
-    assert_eq!(run("NULL 'a' HAS-KEY?"), ForthicValue::Bool(false));
+    assert_eq!(run("NULL 'a' CONTAINS?"), ForthicValue::Bool(false));
 }
 
 #[test]

@@ -173,3 +173,53 @@ fn test_pass2_compile_time_unknown_word_hints() {
         );
     }
 }
+
+#[test]
+fn test_polymorphic_contains_q_arrays_records_strings() {
+    // Array element membership
+    assert_eq!(run("[ 1 2 3 ] 2 CONTAINS?"), ForthicValue::Bool(true));
+    assert_eq!(run("[ 1 2 3 ] 9 CONTAINS?"), ForthicValue::Bool(false));
+    // Record key presence (even when value is NULL)
+    assert_eq!(run(r#"{ .a NULL } "a" CONTAINS?"#), ForthicValue::Bool(true));
+    assert_eq!(run(r#"{ .a 1 } "z" CONTAINS?"#), ForthicValue::Bool(false));
+    // String substring match
+    assert_eq!(
+        run(r#""hello world" "world" CONTAINS?"#),
+        ForthicValue::Bool(true)
+    );
+    assert_eq!(
+        run(r#""hello world" "xyz" CONTAINS?"#),
+        ForthicValue::Bool(false)
+    );
+}
+
+#[test]
+fn test_type_of_canonical_names_and_pass3_hints() {
+    assert_eq!(run("NULL TYPE-OF"), ForthicValue::String("null".into()));
+    assert_eq!(run("TRUE TYPE-OF"), ForthicValue::String("bool".into()));
+    assert_eq!(run("42 TYPE-OF"), ForthicValue::String("number".into()));
+    assert_eq!(run("3.14 TYPE-OF"), ForthicValue::String("number".into()));
+    assert_eq!(run(r#""hi" TYPE-OF"#), ForthicValue::String("string".into()));
+    assert_eq!(run("[ 1 2 ] TYPE-OF"), ForthicValue::String("array".into()));
+    assert_eq!(run("{ .a 1 } TYPE-OF"), ForthicValue::String("record".into()));
+    assert_eq!(run("TODAY TYPE-OF"), ForthicValue::String("date".into()));
+    assert_eq!(run("NOW TYPE-OF"), ForthicValue::String("datetime".into()));
+    assert_eq!(run("14 DAYS TYPE-OF"), ForthicValue::String("duration".into()));
+    assert_eq!(run("( 1 + ) TYPE-OF"), ForthicValue::String("block".into()));
+
+    let interp = Interpreter::standard("UTC");
+    for (word, expected) in [
+        ("HAS-KEY?", "CONTAINS?"),
+        ("NULL?", "NULL =="),
+        ("ARRAY?", "TYPE-OF"),
+        ("RECORD?", "TYPE-OF"),
+        ("STRING?", "TYPE-OF"),
+        ("NUMBER?", "TYPE-OF"),
+    ] {
+        let msg = interp.compile(word).unwrap_err().to_string();
+        assert!(
+            msg.contains(expected),
+            "expected hint for '{word}' to contain '{expected}', got: {msg}"
+        );
+    }
+}

@@ -92,7 +92,7 @@ fn test_find_short_circuits() {
     assert_eq!(run("[ 1 5 2 ] ( 3 > ) FIND"), ForthicValue::Int(5));
     assert_eq!(run("[ 1 2 ] ( 10 > ) FIND"), ForthicValue::Null);
     assert_eq!(
-        run("[ 1 'two' ] ( STRING? NOT ) FIND"),
+        run("[ 1 'two' ] ( TYPE-OF 'string' != ) FIND"),
         ForthicValue::Int(1)
     );
 }

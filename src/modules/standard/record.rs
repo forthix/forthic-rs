@@ -70,9 +70,6 @@ impl RecordModule {
             "OMIT" => Self::word_omit,
                 "( rec:record keys:any[] -- rec:record )",
                 "Return a new record without the listed keys";
-            "HAS-KEY?" => Self::word_has_key_q,
-                "( rec:record key:any -- bool:boolean )",
-                "Returns true if rec has the given key (presence, even when the value is null)";
             "TO-ENTRIES" => Self::word_rec_to_entries,
                 "( rec:record -- pairs:any[] )",
                 "Convert a record to an array of [key, value] pairs in insertion order. Inverse of FROM-ENTRIES.";
@@ -198,6 +195,7 @@ impl RecordModule {
 
     /// HAS-KEY?: ( rec key -- bool ) — key PRESENCE, not value-non-null:
     /// a key explicitly set to NULL is present (distinct from REC@ NULL ==)
+    #[allow(dead_code)]
     fn word_has_key_q(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let key = context.stack_pop()?;
         let rec = context.stack_pop()?;

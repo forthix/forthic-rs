@@ -171,32 +171,7 @@ fn test_null() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Null));
 }
 
-#[test]
-fn test_is_array_true() {
-    let module = CoreModule::new();
-    let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("ARRAY?").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Int(1),
-        ForthicValue::Int(2),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(true)));
-}
-
-#[test]
-fn test_is_array_false() {
-    let module = CoreModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("ARRAY?").unwrap();
-    ctx.stack.push(ForthicValue::Int(42));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(false)));
-}
 
 #[test]
 fn test_default_with_null() {

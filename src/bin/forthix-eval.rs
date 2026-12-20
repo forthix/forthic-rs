@@ -163,9 +163,9 @@ fn eval_tasks() -> Vec<EvalTask> {
         },
         EvalTask {
             id: "04_durations_datetime",
-            idiom: "DAYS / AGO durations",
-            prompt: "Compute `14 DAYS AGO`, check that it is not null (NULL? NOT), and leave TRUE on the stack.",
-            reference: "14 DAYS AGO NULL? NOT",
+            idiom: "DAYS / AGO durations + TYPE-OF",
+            prompt: "Compute `14 DAYS AGO`, check that its type via TYPE-OF equals \"datetime\", and leave TRUE on the stack.",
+            reference: r#"14 DAYS AGO TYPE-OF "datetime" =="#,
             uses_host_modules: false,
             check: |val, _| {
                 if *val == ForthicValue::Bool(true) {

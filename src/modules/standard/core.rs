@@ -319,24 +319,37 @@ impl CoreModule {
 
     fn register_predicate_words(module: &mut Module) {
         register_words!(module, {
-            "NULL?" => Self::word_null_q,
-                "( value:any -- boolean:boolean )",
-                "Returns true if value is null";
+            "TYPE-OF" => Self::word_type_of,
+                "( value:any -- type:string )",
+                "Return canonical lowercase type name: null, bool, number, string, array, record, date, datetime, duration, or block";
             "EMPTY?" => Self::word_empty_q,
                 "( value:any -- boolean:boolean )",
                 "Returns true if value is null, an empty string, or a container (array/record) with no entries";
-            "STRING?" => Self::word_string_q,
-                "( value:any -- boolean:boolean )",
-                "Returns true if value is a string";
-            "NUMBER?" => Self::word_number_q,
-                "( value:any -- boolean:boolean )",
-                "Returns true if value is a number (Infinity is a number; NaN is not)";
-            "RECORD?" => Self::word_record_q,
-                "( value:any -- boolean:boolean )",
-                "Returns true if value is a record";
         });
     }
 
+    fn word_type_of(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let value = context.stack_pop()?;
+        let ty = match value {
+            ForthicValue::Null => "null",
+            ForthicValue::Bool(_) => "bool",
+            ForthicValue::Int(_) | ForthicValue::Float(_) => "number",
+            ForthicValue::String(_) | ForthicValue::DotSymbol(_) => "string",
+            ForthicValue::Array(_) => "array",
+            ForthicValue::Record(_) => "record",
+            ForthicValue::Date(_) => "date",
+            ForthicValue::Time(_) => "time",
+            ForthicValue::DateTime(_) => "datetime",
+            ForthicValue::Duration(_) => "duration",
+            ForthicValue::Block(_) => "block",
+            ForthicValue::WordOptions(_) => "options",
+            ForthicValue::StartArrayMarker | ForthicValue::StartRecordMarker => "marker",
+        };
+        context.stack_push(ForthicValue::String(ty.to_string()));
+        Ok(())
+    }
+
+    #[allow(dead_code)]
     fn word_null_q(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let value = context.stack_pop()?;
         context.stack_push(ForthicValue::Bool(value.is_null()));
@@ -357,6 +370,7 @@ impl CoreModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_string_q(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let value = context.stack_pop()?;
         context.stack_push(ForthicValue::Bool(matches!(value, ForthicValue::String(_))));
@@ -364,6 +378,7 @@ impl CoreModule {
     }
 
     /// NUMBER?: Infinity is a number; NaN is not (ts #31 contract)
+    #[allow(dead_code)]
     fn word_number_q(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let value = context.stack_pop()?;
         let is_number = match value {
@@ -375,6 +390,7 @@ impl CoreModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_record_q(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let value = context.stack_pop()?;
         context.stack_push(ForthicValue::Bool(matches!(value, ForthicValue::Record(_))));
@@ -714,9 +730,6 @@ impl CoreModule {
             "NULL" => Self::word_null,
                 "( -- null:null )",
                 "Pushes null onto stack";
-            "ARRAY?" => Self::word_is_array,
-                "( value:any -- boolean:boolean )",
-                "Returns true if value is an array";
             "DEFAULT" => Self::word_default,
                 "( value:any default_value:any -- result:any )",
                 "Returns value, or default if value is null or empty string";
@@ -728,6 +741,7 @@ impl CoreModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_is_array(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
         let is_array = matches!(val, ForthicValue::Array(_));

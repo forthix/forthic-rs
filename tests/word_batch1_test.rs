@@ -49,12 +49,6 @@ fn test_when_runs_block_only_on_truthy() {
 
 // ===== Predicates =====
 
-#[test]
-fn test_null_q() {
-    assert_eq!(run("NULL NULL?"), b(true));
-    assert_eq!(run("0 NULL?"), b(false));
-    assert_eq!(run("'' NULL?"), b(false));
-}
 
 #[test]
 fn test_empty_q() {
@@ -67,30 +61,7 @@ fn test_empty_q() {
     assert_eq!(run("0 EMPTY?"), b(false));
 }
 
-#[test]
-fn test_string_q_and_record_q() {
-    assert_eq!(run("'x' STRING?"), b(true));
-    assert_eq!(run("1 STRING?"), b(false));
-    assert_eq!(run("[ [ 'a' 1 ] ] FROM-ENTRIES RECORD?"), b(true));
-    assert_eq!(run("[ 1 ] RECORD?"), b(false));
-    assert_eq!(run("NULL RECORD?"), b(false));
-}
 
-#[test]
-fn test_number_q_infinity_yes_nan_no() {
-    // ts #31 contract
-    assert_eq!(run("42 NUMBER?"), b(true));
-    assert_eq!(run("3.25 NUMBER?"), b(true));
-    assert_eq!(run("'42' NUMBER?"), b(false));
-
-    let mut interp = Interpreter::standard("UTC");
-    interp.stack_push(ForthicValue::Float(f64::INFINITY));
-    interp.run("NUMBER?").unwrap();
-    assert_eq!(interp.get_stack_mut().pop().unwrap(), b(true));
-    interp.stack_push(ForthicValue::Float(f64::NAN));
-    interp.run("NUMBER?").unwrap();
-    assert_eq!(interp.get_stack_mut().pop().unwrap(), b(false));
-}
 
 // ===== CONTAINS? / ANY? / ALL? =====
 
