@@ -556,25 +556,28 @@ GRADERS = {
 
 
 def render_markdown(mode: str, results: list[dict]) -> str:
-    py_pass = sum(1 for r in results if r["python"]["pass_at_1"])
-    fx_pass = sum(1 for r in results if r["forthic"]["pass_at_1"])
+    py_p1 = sum(1 for r in results if r["python"]["pass_at_1"])
+    py_p2 = sum(1 for r in results if r["python"]["pass_at_2"])
+    fx_p1 = sum(1 for r in results if r["forthic"]["pass_at_1"])
+    fx_p2 = sum(1 for r in results if r["forthic"]["pass_at_2"])
     total = len(results)
 
     lines = [
         f"# Python 3 vs. Forthic v1.0 Strictness & Security Bakeoff (mode: `{mode}`)",
         "",
-        f"- **Python 3 Pass@1:** {py_pass}/{total} (both happy + adversarial paths)",
-        f"- **Forthic v1.0 Pass@1:** {fx_pass}/{total} (both happy + adversarial paths)",
+        f"- **Python 3:** Pass@1 = {py_p1}/{total}, Pass@2 = {py_p2}/{total} (both happy + adversarial paths)",
+        f"- **Forthic v1.0:** Pass@1 = {fx_p1}/{total}, Pass@2 = {fx_p2}/{total} (both happy + adversarial paths)",
         "",
-        "| Task | Language | Pass@1 | Happy | Adversarial | LOC | Est. Tokens | Enforcement Layer |",
-        "|---|---|---:|---:|---:|---:|---:|---|",
+        "| Task | Language | Pass@1 | Pass@2 | Happy | Adversarial | LOC | Est. Tokens | Enforcement Layer |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in results:
         for lang_key, label in (("python", "Python 3"), ("forthic", "Forthic v1.0")):
             m = r[lang_key]
             lines.append(
                 f"| {r['name']} | {label} | {'✓' if m['pass_at_1'] else '✗'} | "
-                f"{'✓' if m['happy'] else '✗'} | {'✓' if m['adversarial'] else '✗'} | "
+                f"{'✓' if m['pass_at_2'] else '✗'} | {'✓' if m['happy'] else '✗'} | "
+                f"{'✓' if m['adversarial'] else '✗'} | "
                 f"{m['loc']} | {m['est_tokens']} | {m['enforcement']} |"
             )
     return "\n".join(lines) + "\n"
@@ -621,43 +624,74 @@ def main() -> int:
     for task in TASKS:
         grader = GRADERS[task["id"]]
 
-        if args.reference:
-            py_raw = task["ref_python"]
-            fx_raw = task["ref_forthic"]
-        else:
-            py_prompt = f"{PYTHON_SYSTEM_PROMPT}\nTASK:\n{task['shared_spec']}\n\n{task['python_io']}\n"
-            fx_prompt = f"{forthic_system_prompt}\nTASK:\n{task['shared_spec']}\n\n{task['forthic_io']}\n"
-            py_raw = invoke_model(args.cmd, py_prompt)
-            fx_raw = invoke_model(args.cmd, fx_prompt)
+        def run_lang(lang: str, sys_prompt: str, io_spec: str, ref_code: str, enforcement: str) -> dict:
+            fence = "python" if lang == "python" else "forthic"
+            if args.reference:
+                raw1 = ref_code
+            else:
+                prompt1 = f"{sys_prompt}\nTASK:\n{task['shared_spec']}\n\n{io_spec}\n"
+                raw1 = invoke_model(args.cmd, prompt1)
 
-        py_code = extract_code(py_raw)
-        fx_code = extract_code(fx_raw)
+            code1 = extract_code(raw1)
+            h1, a1, note1 = grader(lang, code1, forthix_bin)
+            p1 = h1 and a1
 
-        py_happy, py_adv, py_note = grader("python", py_code, forthix_bin)
-        fx_happy, fx_adv, fx_note = grader("forthic", fx_code, forthix_bin)
+            final_code = code1
+            final_happy, final_adv, final_note = h1, a1, note1
+            attempt_1_code = None
+
+            if not p1 and not args.reference:
+                attempt_1_code = code1
+                retry_prompt = (
+                    f"{sys_prompt}\nOriginal task:\n{task['shared_spec']}\n\n{io_spec}\n\n"
+                    f"Your previous attempt:\n```{fence}\n{code1}\n```\n\n"
+                    f"It failed with:\n{note1}\n\n"
+                    f"Return ONLY the corrected {fence} code inside a ```{fence} fenced block with no explanation.\n"
+                )
+                raw2 = invoke_model(args.cmd, retry_prompt)
+                code2 = extract_code(raw2)
+                h2, a2, note2 = grader(lang, code2, forthix_bin)
+                final_code = code2
+                final_happy, final_adv, final_note = h2, a2, note2
+
+            p2 = p1 or (final_happy and final_adv)
+            entry = {
+                "pass_at_1": p1,
+                "pass_at_2": p2,
+                "happy": final_happy,
+                "adversarial": final_adv,
+                "loc": count_loc(final_code),
+                "est_tokens": estimate_tokens(final_code),
+                "enforcement": enforcement,
+                "note": final_note,
+                "code": final_code,
+            }
+            if attempt_1_code is not None:
+                entry["attempt_1_code"] = attempt_1_code
+                entry["attempt_1_note"] = note1
+            return entry
+
+        py_res = run_lang(
+            "python",
+            PYTHON_SYSTEM_PROMPT,
+            task["python_io"],
+            task["ref_python"],
+            task["python_enforcement"],
+        )
+        fx_res = run_lang(
+            "forthic",
+            forthic_system_prompt,
+            task["forthic_io"],
+            task["ref_forthic"],
+            task["forthic_enforcement"],
+        )
 
         results.append(
             {
                 "id": task["id"],
                 "name": task["name"],
-                "python": {
-                    "pass_at_1": py_happy and py_adv,
-                    "happy": py_happy,
-                    "adversarial": py_adv,
-                    "loc": count_loc(py_code),
-                    "est_tokens": estimate_tokens(py_code),
-                    "enforcement": task["python_enforcement"],
-                    "note": py_note,
-                },
-                "forthic": {
-                    "pass_at_1": fx_happy and fx_adv,
-                    "happy": fx_happy,
-                    "adversarial": fx_adv,
-                    "loc": count_loc(fx_code),
-                    "est_tokens": estimate_tokens(fx_code),
-                    "enforcement": task["forthic_enforcement"],
-                    "note": fx_note,
-                },
+                "python": py_res,
+                "forthic": fx_res,
             }
         )
 

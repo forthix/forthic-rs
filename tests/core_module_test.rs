@@ -285,3 +285,33 @@ fn test_compile_time_hints_for_scrubbed_words() {
         );
     }
 }
+
+#[test]
+fn test_fail_raises_catchable_error_and_legacy_error_hints() {
+    let mut interp = forthic::Interpreter::standard("UTC");
+
+    // Direct FAIL raises error with message
+    let err = interp.run(r#""conflict" FAIL"#).unwrap_err();
+    assert!(err.to_string().contains("conflict"), "got: {err}");
+
+    // Catchable by TRY
+    let mut interp2 = forthic::Interpreter::standard("UTC");
+    interp2.run(r#"( "boom" FAIL ) TRY ERROR?"#).unwrap();
+    assert_eq!(interp2.stack_pop().unwrap(), ForthicValue::Bool(true));
+
+    // Guarded with WHEN
+    let mut interp3 = forthic::Interpreter::standard("UTC");
+    interp3
+        .run(r#"TRUE ( "invalid input" FAIL ) WHEN"#)
+        .unwrap_err();
+
+    // Compile-time hints for ERROR / THROW / RAISE / PANIC
+    let interp4 = forthic::Interpreter::standard("UTC");
+    for word in ["ERROR", "THROW", "RAISE", "PANIC"] {
+        let msg = interp4.compile(word).unwrap_err().to_string();
+        assert!(
+            msg.contains("FAIL"),
+            "expected hint for '{word}' to mention FAIL, got: {msg}"
+        );
+    }
+}

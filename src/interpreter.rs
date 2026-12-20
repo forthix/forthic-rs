@@ -87,6 +87,9 @@ pub fn legacy_word_hint(name: &str) -> Option<&'static str> {
         ">FLOAT" => Some("use 'TO-FLOAT'"),
         ">DATE" => Some("use 'TO-DATE'"),
         ">TIME" => Some("use 'TO-TIME'"),
+        "ERROR" | "THROW" | "RAISE" | "PANIC" => {
+            Some("use 'FAIL' (e.g. \"invalid input\" FAIL)")
+        }
         "HAS-KEY?" => Some("use polymorphic 'CONTAINS?' (works on arrays, records, and strings)"),
         "NULL?" => Some("use 'NULL ==' or 'TYPE-OF \"null\" =='"),
         "ARRAY?" => Some("use 'TYPE-OF \"array\" =='"),

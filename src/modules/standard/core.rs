@@ -413,7 +413,24 @@ impl CoreModule {
             "UNWRAP" => Self::word_unwrap,
                 "( outcome:record [options:WordOptions] -- value:any )",
                 "Extract the ok value from a TRY outcome; re-raises on error unless { .default val } ~> is provided (e.g. outcome { .default {} } ~> UNWRAP; null is a valid default).";
+            "FAIL" => Self::word_fail,
+                "( message:string -- ! )",
+                "Raise an error with message (catchable by TRY; e.g. cond ( \"conflict\" FAIL ) WHEN).";
         });
+    }
+
+    fn word_fail(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let msg_val = context.stack_pop()?;
+        let message = match msg_val {
+            ForthicValue::String(s) => s,
+            other => crate::modules::standard::string::StringModule::stringify(&other),
+        };
+        Err(ForthicError::InvalidOperation {
+            forthic: String::new(),
+            message,
+            location: None,
+            cause: None,
+        })
     }
 
     /// TRY: ( block -- outcome )

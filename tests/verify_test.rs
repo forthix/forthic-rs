@@ -341,3 +341,30 @@ fn test_static_stack_underflow_and_type_mismatch_caught_pre_flight() {
         type_err_report.violations
     );
 }
+
+#[test]
+fn test_glue_list_type_mismatch_hints_join() {
+    let interp = Interpreter::standard("UTC");
+    let policy = Policy::new();
+    let program = interp
+        .compile(r#"[ "Summary: " "ok" ] { .a 1 } GLUE"#)
+        .unwrap();
+    let report = verify(&program, &policy);
+    assert!(!report.ok);
+    assert!(
+        report.violations.iter().any(|v| {
+            matches!(
+                v,
+                VerifyViolation::StackTypeMismatch {
+                    word,
+                    expected: StackType::Record,
+                    found: StackType::List,
+                    hint,
+                    ..
+                } if word == "GLUE" && hint.contains("For joining strings use JOIN; GLUE merges two records.")
+            )
+        }),
+        "expected GLUE List->Record hint mentioning JOIN, got: {:?}",
+        report.violations
+    );
+}

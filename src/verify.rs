@@ -859,17 +859,24 @@ fn check_stack_effects(words: &[Arc<dyn Word>], violations: &mut Vec<VerifyViola
                             && *found_ty != StackType::Any
                             && *expected_ty != *found_ty
                         {
+                            let mut hint = format!(
+                                "Argument {} of '{name}' expects {:?}, but found {:?} on the stack.",
+                                idx + 1,
+                                expected_ty,
+                                found_ty
+                            );
+                            if name == "GLUE"
+                                && *expected_ty == StackType::Record
+                                && *found_ty == StackType::List
+                            {
+                                hint.push_str(" For joining strings use JOIN; GLUE merges two records.");
+                            }
                             violations.push(VerifyViolation::StackTypeMismatch {
                                 word: name.to_string(),
                                 arg_index: idx,
                                 expected: *expected_ty,
                                 found: *found_ty,
-                                hint: format!(
-                                    "Argument {} of '{name}' expects {:?}, but found {:?} on the stack.",
-                                    idx + 1,
-                                    expected_ty,
-                                    found_ty
-                                ),
+                                hint,
                             });
                         }
                     }

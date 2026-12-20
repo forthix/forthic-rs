@@ -101,6 +101,10 @@ impl StackEffect {
                     variadic = true;
                     continue;
                 }
+                if tok == "!" {
+                    // Diverging / non-returning stack effect (e.g. FAIL)
+                    continue;
+                }
                 let ty_str = tok.split_once(':').map(|(_, t)| t).unwrap_or(tok);
                 types.push(parse_stack_type(ty_str));
             }
