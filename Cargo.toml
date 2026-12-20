@@ -129,6 +129,15 @@ required-features = ["cli"]
 name = "forthix_mcp_test"
 required-features = ["cli"]
 
+[[bin]]
+name = "forthix-bench"
+path = "src/bin/forthix-bench.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "benchmark_harness_test"
+required-features = ["cli"]
+
 # Binary will be added in Phase 7
 # [[bin]]
 # name = "forthic"

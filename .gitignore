@@ -32,3 +32,6 @@ ERRORS-API.md
 
 # Local workspace checklist (never commit to public repo)
 TODAY.md
+
+# Generated benchmark & eval reports
+benchmarks/out/
