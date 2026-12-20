@@ -37,7 +37,7 @@ fn main() {
         out.push_str(&format!("\n## {name}\n\n"));
         for (word, doc) in module.word_docs() {
             out.push_str(&format!(
-                "- **{word}** `{}` — {}\n",
+                "- **`{word}`** `{}` — {}\n",
                 doc.stack_effect, doc.description
             ));
             documented += 1;
