@@ -755,7 +755,7 @@ impl StringModule {
         register_words!(module, {
             "REPLACE" => Self::word_replace,
                 "( string:string text:string replace:string [options:WordOptions] -- result:string )",
-                "Replace all occurrences of text with replace (literal by default). Options: { .regex true } ~> for regex replacement.";
+                "Replace all occurrences of text with replace (literal by default; e.g. s r'\\d+' \"X\" { .regex true } ~> REPLACE). Options: { .regex true } ~> for regex replacement.";
         });
     }
 

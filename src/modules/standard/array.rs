@@ -74,25 +74,53 @@ impl ArrayModule {
         register_words!(module, {
             "COUNT" => Self::word_count,
                 "( value:any -- length:number )",
-                "Polymorphic size: number of elements in an array, keys in a record, or characters (code points) in a string (0 for null)";
+                "Polymorphic size: number of elements in an array, keys in a record, or characters (code points) in a string (0 for null)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("element values dropped; only size retained")),
+                    ..WordMetadata::default()
+                };
             "NTH" => Self::word_nth,
                 "( container:any n:number -- item:any )",
-                "Get nth element from array or record (insertion order; null if out of range)";
+                "Get nth element from array or record (insertion order; null if out of range)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("other elements dropped")),
+                    ..WordMetadata::default()
+                };
             "FIRST" => Self::word_first,
                 "( container:any -- item:any )",
-                "Get first element from array or record (insertion order for records)";
+                "Get first element from array or record (insertion order for records)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("tail elements dropped")),
+                    ..WordMetadata::default()
+                };
             "LAST" => Self::word_last,
                 "( container:any -- item:any )",
-                "Get last element from array or record";
+                "Get last element from array or record",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("leading elements dropped")),
+                    ..WordMetadata::default()
+                };
             "SLICE" => Self::word_slice,
                 "( container:any start:number end:number -- result:any )",
-                "Extract slice from array or record (negative indices count from the end; out-of-range indices pad arrays with null)";
+                "Extract slice from array or record (negative indices count from the end; out-of-range indices pad arrays with null)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("elements outside [start, end] dropped")),
+                    ..WordMetadata::default()
+                };
             "TAKE" => Self::word_take,
                 "( container:any n:number [options:WordOptions] -- result:any )",
-                "Take first n elements (record in -> record out, insertion order). Option push_rest (bool) also pushes the remainder.";
+                "Take first n elements (record in -> record out, insertion order). Option push_rest (bool) also pushes the remainder.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("elements after n dropped (unless push_rest)")),
+                    ..WordMetadata::default()
+                };
             "SKIP" => Self::word_skip,
                 "( container:any n:number -- result:any )",
-                "Skip first n elements from array or record";
+                "Skip first n elements from array or record",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("first n elements dropped")),
+                    ..WordMetadata::default()
+                };
             "MAP" => Self::word_map,
                 "( items:any block:block [options:WordOptions] -- mapped:any )",
                 "Map a static ( ... ) block over items. Options: with_key (bool), depth (num), outcomes (bool) — with outcomes each element maps to an ok/error record and per-element failures don't abort.";
@@ -624,7 +652,7 @@ impl ArrayModule {
                 "Execute ( ... ) block for each item. Options: with_key (bool).";
             "REDUCE" => Self::word_reduce,
                 "( container:any initial:any block:block -- result:any )",
-                "Reduce array or record with accumulator; block must net ( acc item -- acc )",
+                "Reduce array or record with accumulator; block nets ( acc item -- acc ) (e.g. [1 2 3] 0 ( + ) REDUCE)",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(true, Some("individual elements folded into aggregate")),
                     lifting: LiftingMeta::new("Reduce container with accumulator block"),
@@ -635,7 +663,7 @@ impl ArrayModule {
                 "Return the first item where predicate block returns truthy, or null if none (short-circuits)";
             "SORT" => Self::word_sort,
                 "( container:any[] [options:WordOptions] -- sorted:any[] )",
-                "Stable sort (ascending by default; null sorts last). Options: { .by field_or_block .desc true } ~>.";
+                "Stable sort (ascending by default; null sorts last; e.g. items { .by \"date\" .desc true } ~> SORT). Options: { .by field_or_block .desc true } ~>.";
         });
     }
 
@@ -659,7 +687,7 @@ impl ArrayModule {
                 };
             "JOIN-BY" => Self::word_join_by,
                 "( left:any[] right:any[] key_or_block:string|block -- joined:record )",
-                "Deck 25 pullback: align two collections by matching key/block into { key: { left: [...], right: [...] } }.",
+                "Deck 25 pullback: align two collections by matching key/block into { key: { left: [...], right: [...] } } (e.g. left right \"label\" JOIN-BY).",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(true, Some("unmatched left/right items excluded by pullback")),
                     lifting: LiftingMeta::new("Pullback: join two collections on matching field or block"),
@@ -667,7 +695,7 @@ impl ArrayModule {
                 };
             "MERGE-BY" => Self::word_merge_by,
                 "( left:any[] right:any[] key_or_block:string|block -- merged:record )",
-                "Deck 25 pushout: combine two collections across the union of keys into { key: { left: [...], right: [...] } }.",
+                "Deck 25 pushout: combine two collections across the union of keys into { key: { left: [...], right: [...] } } (e.g. left right \"label\" MERGE-BY).",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(false, None::<&str>),
                     lifting: LiftingMeta::new("Pushout: outer-align two collections across union of keys"),
@@ -1644,7 +1672,11 @@ impl ArrayModule {
         register_words!(module, {
             "REVERSE" => Self::word_reverse,
                 "( container:any -- container:any )",
-                "Reverse array (non-arrays pass through unchanged)";
+                "Reverse array (non-arrays pass through unchanged)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_inverse("REVERSE"),
+                    ..WordMetadata::default()
+                };
         });
     }
 
@@ -1672,7 +1704,11 @@ impl ArrayModule {
                 "Append item to array; for records the item is a [key, value] pair";
             "ZIP" => Self::word_zip,
                 "( container1:any[] container2:any[] -- result:any[] )",
-                "Zip two arrays into array of pairs (truncates to the shorter length)";
+                "Zip two arrays into array of pairs (truncates to the shorter length)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("trailing items from longer array truncated")),
+                    ..WordMetadata::default()
+                };
         });
     }
 
@@ -1730,13 +1766,25 @@ impl ArrayModule {
         register_words!(module, {
             "UNIQUE" => Self::word_unique,
                 "( array:any[] [options:WordOptions] -- array:any[] )",
-                "Remove duplicates from array (keeps first occurrence). Options: { .by field_or_block } ~>.";
+                "Remove duplicates from array (keeps first occurrence). Options: { .by field_or_block } ~>.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_idempotent(true).with_lossy(true, Some("duplicate elements dropped")),
+                    ..WordMetadata::default()
+                };
             "DIFFERENCE" => Self::word_difference,
                 "( lcontainer:any rcontainer:any -- result:any )",
-                "Set difference between two containers (record left: drop entries whose key is in the right)";
+                "Set difference between two containers (record left: drop entries whose key is in the right)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("elements present in right dropped")),
+                    ..WordMetadata::default()
+                };
             "INTERSECTION" => Self::word_intersection,
                 "( lcontainer:any rcontainer:any -- result:any )",
-                "Set intersection between two containers (record left: keep entries whose key is in the right)";
+                "Set intersection between two containers (record left: keep entries whose key is in the right)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("non-overlapping elements dropped")),
+                    ..WordMetadata::default()
+                };
             "UNION" => Self::word_union,
                 "( lcontainer:any rcontainer:any -- result:any )",
                 "Set union between two arrays (duplicates removed, left-first order)";

@@ -11,6 +11,7 @@
 use crate::errors::ForthicError;
 use crate::literals::ForthicValue;
 use crate::module::{register_words, InterpreterContext, Module};
+use crate::policy::{WordMetadata, WordProperties};
 
 /// BooleanModule provides comparison and logic operations
 pub struct BooleanModule {
@@ -162,7 +163,11 @@ impl BooleanModule {
                 "Logical AND of two values (truthiness-coerced); an array operand errors — use ALL?";
             "NOT" => Self::word_not,
                 "( bool:boolean -- result:boolean )",
-                "Logical NOT";
+                "Logical NOT",
+                WordMetadata {
+                    properties: WordProperties::pure().with_inverse("NOT"),
+                    ..WordMetadata::default()
+                };
         });
     }
 
@@ -218,7 +223,7 @@ impl BooleanModule {
         register_words!(module, {
             "CONTAINS?" => Self::word_contains_q,
                 "( haystack:any needle:any -- bool:boolean )",
-                "Polymorphic membership (container-first): array element, record key presence (even if value is null), or string substring.";
+                "Polymorphic membership (container-first; e.g. [1 2] 2 CONTAINS? / { .a 1 } \"a\" CONTAINS?): array element, record key presence (even if null), or string substring.";
             "ANY?" => Self::word_any_q,
                 "( bools:boolean[] -- result:boolean )",
                 "Returns true if any element of the array is truthy. False for empty array.";

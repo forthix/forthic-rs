@@ -11,6 +11,7 @@ use super::jq_path::{jq_del, jq_get, jq_set, parse_jq_path};
 use crate::errors::ForthicError;
 use crate::literals::ForthicValue;
 use crate::module::{register_words, InterpreterContext, Module};
+use crate::policy::{WordMetadata, WordProperties};
 use indexmap::IndexMap;
 
 /// RecordModule provides record/dictionary operations
@@ -48,13 +49,17 @@ impl RecordModule {
         register_words!(module, {
             "GET" => Self::word_get,
                 "( container:any path:any -- value:any )",
-                "Get value at key, jq-style path (e.g. .users[].email), or dynamic path array. Returns null on miss; errors with a hint when reading a field from a list.";
+                "Get value at key, jq-style path, or dynamic path array (e.g. rec \"role\" GET, resp \".users[].email\" GET). Returns null on miss; errors with a hint when reading a field from a list.";
             "SET" => Self::word_set,
                 "( container:any path:any value:any -- container:any )",
-                "Set value at key, jq-style path, or dynamic path array (uniform container-path-value order). Auto-creates missing intermediates.";
+                "Set value at key, jq-style path, or dynamic path array (e.g. rec \"role\" \"admin\" SET). Auto-creates missing intermediates.";
             "DEL" => Self::word_del,
                 "( container:any path:any -- container:any )",
-                "Delete value at key, jq-style path, or dynamic path array (copy-on-write; no-op if missing).";
+                "Delete value at key, jq-style path, or dynamic path array (e.g. rec \"secret\" DEL; copy-on-write; no-op if missing).",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("deleted key/value dropped")),
+                    ..WordMetadata::default()
+                };
         });
     }
 
@@ -63,19 +68,39 @@ impl RecordModule {
         register_words!(module, {
             "MERGE" => Self::word_merge,
                 "( rec1:record rec2:record -- merged:record )",
-                "Shallow override merge: keys in rec2 silently overwrite rec1. For conflict-checked sheaf merge, use GLUE.";
+                "Shallow override merge: keys in rec2 silently overwrite rec1. For conflict-checked sheaf merge, use GLUE.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("overwritten keys from rec1 dropped")),
+                    ..WordMetadata::default()
+                };
             "PICK" => Self::word_pick,
                 "( rec:record keys:any[] -- rec:record )",
-                "Return a new record containing only the listed keys (missing keys are skipped)";
+                "Return a new record containing only the listed keys (missing keys are skipped)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("unselected keys dropped")),
+                    ..WordMetadata::default()
+                };
             "OMIT" => Self::word_omit,
                 "( rec:record keys:any[] -- rec:record )",
-                "Return a new record without the listed keys";
+                "Return a new record without the listed keys",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("omitted keys dropped")),
+                    ..WordMetadata::default()
+                };
             "TO-ENTRIES" => Self::word_rec_to_entries,
                 "( rec:record -- pairs:any[] )",
-                "Convert a record to an array of [key, value] pairs in insertion order. Inverse of FROM-ENTRIES.";
+                "Convert a record to an array of [key, value] pairs in insertion order. Inverse of FROM-ENTRIES.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_inverse("FROM-ENTRIES"),
+                    ..WordMetadata::default()
+                };
             "FROM-ENTRIES" => Self::word_entries_to_rec,
                 "( pairs:any[] -- rec:record )",
-                "Build a record from an array of [key, value] pairs (strict pair validation). Inverse of TO-ENTRIES.";
+                "Build a record from an array of [key, value] pairs (strict pair validation). Inverse of TO-ENTRIES.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_inverse("TO-ENTRIES"),
+                    ..WordMetadata::default()
+                };
         });
     }
 

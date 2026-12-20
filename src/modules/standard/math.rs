@@ -11,6 +11,7 @@
 use crate::errors::ForthicError;
 use crate::literals::ForthicValue;
 use crate::module::{register_words, InterpreterContext, Module};
+use crate::policy::{WordMetadata, WordProperties};
 use indexmap::IndexMap;
 
 /// MathModule provides mathematical operations
@@ -168,13 +169,25 @@ impl MathModule {
         register_words!(module, {
             "SUM" => Self::word_sum,
                 "( numbers:number[] -- sum:number )",
-                "Sum of an array of numbers (non-numeric elements are skipped; non-array input passes through)";
+                "Sum of an array of numbers (non-numeric elements are skipped; non-array input passes through)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("individual addends folded into sum")),
+                    ..WordMetadata::default()
+                };
             "MAX" => Self::word_max,
                 "( items:any [options:WordOptions] -- max:any )",
-                "Maximum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the largest projected key.";
+                "Maximum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the largest projected key.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("non-maximum elements dropped")),
+                    ..WordMetadata::default()
+                };
             "MIN" => Self::word_min,
                 "( items:any [options:WordOptions] -- min:any )",
-                "Minimum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the smallest projected key.";
+                "Minimum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the smallest projected key.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_lossy(true, Some("non-minimum elements dropped")),
+                    ..WordMetadata::default()
+                };
         });
     }
 

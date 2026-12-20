@@ -264,10 +264,10 @@ impl CoreModule {
         register_words!(module, {
             "IF" => Self::word_if,
                 "( bool:boolean then:any|block else:any|block -- ? )",
-                "Select then if bool is truthy, else else; if the chosen branch is a ( ... ) block, execute it lazily.";
+                "Select then if bool is truthy, else else; blocks execute lazily (e.g. ok ( \"yes\" ) ( \"no\" ) IF).";
             "WHEN" => Self::word_when,
                 "( bool:boolean block:block -- ? )",
-                "If bool is truthy execute the ( ... ) block, otherwise do nothing.";
+                "If bool is truthy execute the ( ... ) block, otherwise do nothing (e.g. ok ( action ) WHEN).";
         });
     }
 
@@ -412,7 +412,7 @@ impl CoreModule {
                 "True if outcome is an error record (structural: has an 'error' key)";
             "UNWRAP" => Self::word_unwrap,
                 "( outcome:record [options:WordOptions] -- value:any )",
-                "Extract the ok value from a TRY outcome; re-raises on error unless { .default val } ~> is provided (null is a valid default).";
+                "Extract the ok value from a TRY outcome; re-raises on error unless { .default val } ~> is provided (e.g. outcome { .default {} } ~> UNWRAP; null is a valid default).";
         });
     }
 

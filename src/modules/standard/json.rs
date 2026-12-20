@@ -9,6 +9,7 @@
 use crate::errors::ForthicError;
 use crate::literals::ForthicValue;
 use crate::module::{register_words, InterpreterContext, Module};
+use crate::policy::{WordMetadata, WordProperties};
 use indexmap::IndexMap;
 use serde_json::{json, Value as JsonValue};
 
@@ -44,10 +45,18 @@ impl JSONModule {
         register_words!(module, {
             "TO-JSON" => Self::word_to_json,
                 "( object:any [options:WordOptions] -- json:string )",
-                "Convert object to JSON string. Options: { .pretty true } ~> for indented output.";
+                "Convert object to JSON string. Options: { .pretty true } ~> for indented output.",
+                WordMetadata {
+                    properties: WordProperties::pure().with_inverse("FROM-JSON"),
+                    ..WordMetadata::default()
+                };
             "FROM-JSON" => Self::word_from_json,
                 "( json:string -- object:any )",
-                "Parse JSON string to object (null for empty or invalid input)";
+                "Parse JSON string to object (null for empty or invalid input)",
+                WordMetadata {
+                    properties: WordProperties::pure().with_inverse("TO-JSON"),
+                    ..WordMetadata::default()
+                };
         });
     }
 
