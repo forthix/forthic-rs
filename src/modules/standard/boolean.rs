@@ -163,12 +163,6 @@ impl BooleanModule {
             "NOT" => Self::word_not,
                 "( bool:boolean -- result:boolean )",
                 "Logical NOT";
-            "XOR" => Self::word_xor,
-                "( a:boolean b:boolean -- result:boolean )",
-                "Logical XOR: true when exactly one operand is truthy";
-            "NAND" => Self::word_nand,
-                "( a:boolean b:boolean -- result:boolean )",
-                "Logical NAND: true unless both operands are truthy";
         });
     }
 
@@ -213,24 +207,6 @@ impl BooleanModule {
     fn word_not(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
         context.stack_push(ForthicValue::Bool(!Self::is_truthy(&val)));
-        Ok(())
-    }
-
-    fn word_xor(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let b = context.stack_pop()?;
-        let a = context.stack_pop()?;
-        let a_bool = Self::is_truthy(&a);
-        let b_bool = Self::is_truthy(&b);
-        let result = (a_bool || b_bool) && !(a_bool && b_bool);
-        context.stack_push(ForthicValue::Bool(result));
-        Ok(())
-    }
-
-    fn word_nand(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let b = context.stack_pop()?;
-        let a = context.stack_pop()?;
-        let result = !(Self::is_truthy(&a) && Self::is_truthy(&b));
-        context.stack_push(ForthicValue::Bool(result));
         Ok(())
     }
 

@@ -29,11 +29,8 @@ impl DateTimeModule {
         // Register all words
         Self::register_current_words(&mut module);
         Self::register_conversion_to_words(&mut module);
-        Self::register_conversion_from_words(&mut module);
-        Self::register_timestamp_words(&mut module);
         Self::register_date_math_words(&mut module);
         Self::register_duration_words(&mut module);
-        Self::register_meridiem_words(&mut module);
         Self::register_component_words(&mut module);
 
         Self { module }
@@ -257,6 +254,7 @@ impl DateTimeModule {
 
     // ===== Conversion From Date/Time =====
 
+    #[allow(dead_code)]
     fn register_conversion_from_words(module: &mut Module) {
         register_words!(module, {
             "TIME-TO-STRING" => Self::word_time_to_str,
@@ -315,6 +313,7 @@ impl DateTimeModule {
 
     // ===== Timestamp Operations =====
 
+    #[allow(dead_code)]
     fn register_timestamp_words(module: &mut Module) {
         // NOTE: TIMESTAMP>DATETIME resolves in UTC on this branch (see the
         // conversion-to note above)
@@ -503,6 +502,7 @@ impl DateTimeModule {
 
     // ===== Meridiem Operations =====
 
+    #[allow(dead_code)]
     fn register_meridiem_words(module: &mut Module) {
         register_words!(module, {
             "AM" => Self::word_am,

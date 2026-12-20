@@ -82,6 +82,15 @@ impl WordOptions {
         }
     }
 
+    /// Create WordOptions from an insertion-ordered record literal (`{ .key1 val1 .key2 val2 }`).
+    pub fn from_record(record: &indexmap::IndexMap<String, ForthicValue>) -> Self {
+        let options = record
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Self { options }
+    }
+
     /// Create WordOptions from a flat array of key-value pairs
     ///
     /// # Arguments

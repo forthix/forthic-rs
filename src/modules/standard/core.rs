@@ -66,7 +66,6 @@ impl CoreModule {
         Self::register_error_words(&mut module);
         Self::register_flow_words(&mut module);
         Self::register_predicate_words(&mut module);
-        Self::register_debug_words(&mut module);
         Self::register_output_words(&mut module);
         Self::register_options_words(&mut module);
 
@@ -380,50 +379,6 @@ impl CoreModule {
         let value = context.stack_pop()?;
         context.stack_push(ForthicValue::Bool(matches!(value, ForthicValue::Record(_))));
         Ok(())
-    }
-
-    // ===== Debug =====
-
-    fn register_debug_words(module: &mut Module) {
-        register_words!(module, {
-            "PEEK!" => Self::word_peek_bang,
-                "( -- )",
-                "Prints top of stack and stops execution";
-            "STACK!" => Self::word_stack_bang,
-                "( -- )",
-                "Prints entire stack (reversed) and stops execution";
-        });
-    }
-
-    /// PEEK!: print top of stack and intentionally stop execution
-    fn word_peek_bang(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        match context.stack_peek() {
-            Some(value) => println!(
-                "{}",
-                crate::modules::standard::json::JSONModule::forthic_to_json(value)
-            ),
-            None => println!("<STACK EMPTY>"),
-        }
-        Err(ForthicError::IntentionalStop {
-            message: "PEEK!".to_string(),
-        })
-    }
-
-    /// STACK!: print the whole stack (top first) as pretty JSON and stop
-    fn word_stack_bang(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let mut items = context.stack_snapshot();
-        items.reverse();
-        let json: Vec<_> = items
-            .iter()
-            .map(crate::modules::standard::json::JSONModule::forthic_to_json)
-            .collect();
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json).unwrap_or_else(|_| "<UNPRINTABLE>".to_string())
-        );
-        Err(ForthicError::IntentionalStop {
-            message: "STACK!".to_string(),
-        })
     }
 
     // ===== Error Handling (Rust Result semantics; see backlog item 20) =====
@@ -748,9 +703,6 @@ impl CoreModule {
 
     fn register_control_words(module: &mut Module) {
         register_words!(module, {
-            "NOP" => Self::word_nop,
-                "( -- )",
-                "Does nothing (no operation)";
             "NULL" => Self::word_null,
                 "( -- null:null )",
                 "Pushes null onto stack";
@@ -761,11 +713,6 @@ impl CoreModule {
                 "( value:any default_value:any -- result:any )",
                 "Returns value, or default if value is null or empty string";
         });
-    }
-
-    fn word_nop(_context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        // No-op
-        Ok(())
     }
 
     fn word_null(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
@@ -798,23 +745,23 @@ impl CoreModule {
     fn register_options_words(module: &mut Module) {
         register_words!(module, {
             "~>" => Self::word_to_options,
-                "( array:any[] -- options:WordOptions )",
-                "Convert options array to WordOptions. Format: [.key1 val1 .key2 val2]";
+                "( opts:record|array -- options:WordOptions )",
+                "Convert a { .k v } record or [.k v] array to WordOptions";
         });
     }
 
     fn word_to_options(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
-        if let ForthicValue::Array(arr) = val {
-            // Convert to WordOptions
-            match WordOptions::from_flat_array(&arr) {
+        match val {
+            ForthicValue::Record(map) => {
+                context.stack_push(ForthicValue::WordOptions(WordOptions::from_record(&map)));
+            }
+            ForthicValue::Array(arr) => match WordOptions::from_flat_array(&arr) {
                 Ok(options) => context.stack_push(ForthicValue::WordOptions(options)),
                 Err(_) => context.stack_push(ForthicValue::Null),
-            }
-        } else {
-            // Not an array, push back null
-            context.stack_push(ForthicValue::Null);
+            },
+            _ => context.stack_push(ForthicValue::Null),
         }
 
         Ok(())
@@ -938,7 +885,7 @@ mod tests {
     #[test]
     fn test_records_render_as_json() {
         assert_eq!(
-            interpolate("[ [ 'a' 1 ] ] REC .rec STORE", "rec: ${rec}"),
+            interpolate("[ [ 'a' 1 ] ] FROM-ENTRIES .rec STORE", "rec: ${rec}"),
             r#"rec: {"a":1}"#
         );
     }

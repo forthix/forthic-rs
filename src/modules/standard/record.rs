@@ -24,10 +24,8 @@ impl RecordModule {
         let mut module = Module::new("record".to_string());
 
         // Register all words
-        Self::register_core_words(&mut module);
         Self::register_jq_words(&mut module);
         Self::register_shaping_words(&mut module);
-        Self::register_transform_words(&mut module);
         Self::register_access_words(&mut module);
 
         Self { module }
@@ -65,7 +63,7 @@ impl RecordModule {
         register_words!(module, {
             "MERGE" => Self::word_merge,
                 "( rec1:record rec2:record -- merged:record )",
-                "Shallow merge two records. Keys present in rec2 override rec1.";
+                "Shallow override merge: keys in rec2 silently overwrite rec1. For conflict-checked sheaf merge, use GLUE.";
             "PICK" => Self::word_pick,
                 "( rec:record keys:any[] -- rec:record )",
                 "Return a new record containing only the listed keys (missing keys are skipped)";
@@ -273,6 +271,7 @@ impl RecordModule {
         Ok(rec)
     }
 
+    #[allow(dead_code)]
     fn register_core_words(module: &mut Module) {
         register_words!(module, {
             "REC" => Self::word_rec,
@@ -310,6 +309,7 @@ impl RecordModule {
 
     // ===== Transform Operations =====
 
+    #[allow(dead_code)]
     fn register_transform_words(module: &mut Module) {
         register_words!(module, {
             "INVERT-KEYS" => Self::word_invert_keys,

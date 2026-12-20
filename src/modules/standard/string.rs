@@ -31,7 +31,6 @@ impl StringModule {
         Self::register_pattern_words(&mut module);
         Self::register_substring_words(&mut module);
         Self::register_regex_words(&mut module);
-        Self::register_shell_words(&mut module);
 
         Self { module }
     }
@@ -150,9 +149,6 @@ impl StringModule {
             "TRIM" => Self::word_strip,
                 "( string:string -- result:string )",
                 "Trim whitespace from string";
-            "ASCII" => Self::word_ascii,
-                "( string:string -- result:string )",
-                "Keep only characters with code points below 256";
         });
     }
 
@@ -192,6 +188,7 @@ impl StringModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_ascii(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -367,21 +364,12 @@ impl StringModule {
             "SUBSTR" => Self::word_substr,
                 "( str:string start:number end:number -- substring:string )",
                 "Substring of str from start (inclusive) to end (exclusive), by character (code point) index. Indices clamp like String.slice (negatives count from the end).";
-            "SPLICE" => Self::word_splice,
-                "( str:string start:number end:number newval:string -- result:string )",
-                "Replace the substring [start, end) of str with newval and return the result (a splice); character (code point) indices";
             "STARTS-WITH?" => Self::word_starts_with_q,
                 "( str:string prefix:string -- bool:boolean )",
                 "Returns true if str begins with prefix";
             "ENDS-WITH?" => Self::word_ends_with_q,
                 "( str:string suffix:string -- bool:boolean )",
                 "Returns true if str ends with suffix";
-            "TRIM-PREFIX" => Self::word_trim_prefix,
-                "( str:string prefix:string -- result:string )",
-                "Strip prefix from start of str if present (otherwise return str unchanged)";
-            "TRIM-SUFFIX" => Self::word_trim_suffix,
-                "( str:string suffix:string -- result:string )",
-                "Strip suffix from end of str if present (otherwise return str unchanged)";
         });
     }
 
@@ -406,6 +394,7 @@ impl StringModule {
 
     // ===== Shell-Flavored Text Processing =====
 
+    #[allow(dead_code)]
     fn register_shell_words(module: &mut Module) {
         register_words!(module, {
             "LINES" => Self::word_lines,
@@ -519,6 +508,7 @@ impl StringModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_splice(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let newval = context.stack_pop()?;
         let end = Self::pop_int_default(context)?;
@@ -569,6 +559,7 @@ impl StringModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_trim_prefix(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let prefix = context.stack_pop()?;
         let value = context.stack_pop()?;
@@ -582,6 +573,7 @@ impl StringModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_trim_suffix(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let suffix = context.stack_pop()?;
         let value = context.stack_pop()?;

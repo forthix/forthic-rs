@@ -93,9 +93,6 @@ impl ArrayModule {
             "SKIP" => Self::word_skip,
                 "( container:any n:number -- result:any )",
                 "Skip first n elements from array or record";
-            "TAKE-LAST" => Self::word_take_last,
-                "( container:any n:number -- result:any )",
-                "Take last n elements from array or record (insertion order for records)";
             "MAP" => Self::word_map,
                 "( items:any block:block [options:WordOptions] -- mapped:any )",
                 "Map a static ( ... ) block over items. Options: with_key (bool), depth (num), outcomes (bool) — with outcomes each element maps to an ok/error record and per-element failures don't abort.";
@@ -573,6 +570,7 @@ impl ArrayModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_take_last(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let n_val = context.stack_pop()?;
         let container = context.stack_pop()?;
@@ -636,11 +634,11 @@ impl ArrayModule {
                 "( items:any block:block -- item:any )",
                 "Return the first item where predicate block returns truthy, or null if none (short-circuits)";
             "SORT" => Self::word_sort,
-                "( container:any[] [options:WordOptions] -- sorted:any[] )",
-                "Sort container (stable; null sorts last). Optional comparator block maps each element to its sort key.";
+                "( container:any[] -- sorted:any[] )",
+                "Natural ascending stable sort (null sorts last). For custom key sorting, use SORT-BY.";
             "SORT-BY" => Self::word_sort_by,
                 "( items:any[] block:block -- sorted:any[] )",
-                "Sort items by the value the ( ... ) block produces (ascending, stable)";
+                "Sort items ascending (stable) by the key value produced by a ( ... ) block. For natural sort, use SORT.";
             "MIN-BY" => Self::word_min_by,
                 "( items:any[] block:block -- item:any )",
                 "Return the item with the smallest value produced by block. Null on empty input.",
@@ -665,23 +663,11 @@ impl ArrayModule {
                     lifting: LiftingMeta::new("Deduplicate items by key block"),
                     ..WordMetadata::default()
                 };
-            "TIMES-RUN" => Self::word_times_run,
-                "( num_times:number block:block -- )",
-                "Execute ( ... ) block num_times in the current stack.";
-            "ZIP-WITH" => Self::word_zip_with,
-                "( container1:any[] container2:any[] block:block -- result:any[] )",
-                "Zip two arrays or two records element-wise with a combining block ( v1 v2 -- combined )";
-            "MAP-AT" => Self::word_map_at,
-                "( container:any key:any block:block -- container:any )",
-                "Apply block to the value at key/index (or path array), returning a new container with that slot transformed";
         });
     }
 
     fn register_query_words(module: &mut Module) {
         register_words!(module, {
-            "SORT-U" => Self::word_sort_u,
-                "( items:any[] -- items:any[] )",
-                "Sort an array and remove duplicates";
             "GROUP-BY" => Self::word_group_by,
                 "( items:any key_or_block:string|block [options:WordOptions] -- grouped:record )",
                 "Partition items into fibers keyed by field name or ( ... ) block (lossless). Options: with_key (bool).",
@@ -716,27 +702,12 @@ impl ArrayModule {
                 };
             "GLUE" => Self::word_glue,
                 "( rec1:record rec2:record -- glued:record )",
-                "Deck 25.16 strict sheaf merge: combine two records, erroring if any overlapping key disagrees.",
+                "Deck 25.16 strict sheaf merge: combine two records, erroring loudly if any overlapping key disagrees. For silent override merge, use MERGE.",
                 WordMetadata {
                     properties: WordProperties::pure().with_idempotent(true).with_lossy(false, None::<&str>),
                     lifting: LiftingMeta::new("Strict sheaf merge of two records; errors on overlapping key conflict"),
                     ..WordMetadata::default()
                 };
-            "BY-FIELD" => Self::word_by_field,
-                "( container:any[] field:string -- indexed:record )",
-                "Index records by field value (last wins on duplicates; falsy elements are skipped)";
-            "GROUPS-OF" => Self::word_groups_of,
-                "( container:any[] n:number -- groups:any[] )",
-                "Split array (or record entries) into groups of size n; the last group may be short";
-            "INDEX" => Self::word_index,
-                "( items:any[] block:block -- indexed:record )",
-                "Bucket items by the array of string keys block returns per item (keys are lowercased)";
-            "KEY-OF" => Self::word_key_of,
-                "( container:any value:any -- key:any )",
-                "Find the first index (arrays) or key (records) whose element equals value; null if absent";
-            "NUMBERED" => Self::word_numbered,
-                "( items:any[] -- pairs:any[] )",
-                "Pair each item with its index: [v0 v1 v2] -> [[0 v0] [1 v1] [2 v2]].";
         });
     }
 
@@ -1048,6 +1019,7 @@ impl ArrayModule {
     /// TIMES-RUN: ( num forthic -- ) — run the code n times against the
     /// current stack (no per-iteration values pushed). Fractional counts
     /// truncate; NULL count or empty code is a no-op.
+    #[allow(dead_code)]
     fn word_times_run(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let block = context.stack_pop()?;
         let num = context.stack_pop()?;
@@ -1066,6 +1038,7 @@ impl ArrayModule {
     }
 
     /// ZIP-WITH: ( c1 c2 block -- result )
+    #[allow(dead_code)]
     fn word_zip_with(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let block = Self::pop_block(context, "ZIP-WITH")?;
         let c2 = context.stack_pop()?;
@@ -1103,6 +1076,7 @@ impl ArrayModule {
     /// key, out-of-range index, or scalar mid-path returns the container
     /// UNCHANGED, silently. Persistent update: clones along the touched
     /// path only. Empty path transforms the whole container.
+    #[allow(dead_code)]
     fn word_map_at(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let forthic = Self::pop_code(context, "MAP-AT")?;
         let key = context.stack_pop()?;
@@ -1129,6 +1103,7 @@ impl ArrayModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn map_at_path(
         context: &mut dyn InterpreterContext,
         container: &ForthicValue,
@@ -1182,6 +1157,7 @@ impl ArrayModule {
 
     /// SORT-U: ( items -- items ) — bash `sort -u`: natural_cmp sort, then
     /// structural dedupe keeping the first occurrence in sorted order
+    #[allow(dead_code)]
     fn word_sort_u(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let container = context.stack_pop()?;
         let ForthicValue::Array(arr) = container else {
@@ -1433,6 +1409,7 @@ impl ArrayModule {
 
     /// BY-FIELD: ( container field -- indexed ) — record of field value ->
     /// element (LAST wins on duplicates); falsy elements are skipped
+    #[allow(dead_code)]
     fn word_by_field(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let field = match context.stack_pop()? {
             ForthicValue::String(s) => s,
@@ -1463,6 +1440,7 @@ impl ArrayModule {
     /// GROUPS-OF: ( container n -- groups ) — chunk into groups of n (last
     /// may be short). Records chunk their entries into sub-records. n <= 0
     /// errors (checked before the NULL default); fractional n truncates.
+    #[allow(dead_code)]
     fn word_groups_of(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let n_val = context.stack_pop()?;
         let n = match n_val {
@@ -1505,6 +1483,7 @@ impl ArrayModule {
     /// INDEX: ( items forthic -- indexed ) — the code returns an array of
     /// string keys per item; the item lands in every named bucket, with
     /// keys LOWERCASED. Arrays only (records yield an empty record).
+    #[allow(dead_code)]
     fn word_index(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let forthic = Self::pop_code(context, "INDEX")?;
         let container = context.stack_pop()?;
@@ -1550,6 +1529,7 @@ impl ArrayModule {
     /// key (records, insertion order) whose element equals the value.
     /// Structural equality (values_equal) — a sanctioned deviation from
     /// ts's ===, which can never match distinct-but-equal records anyway.
+    #[allow(dead_code)]
     fn word_key_of(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let value = context.stack_pop()?;
         let container = context.stack_pop()?;
@@ -1577,6 +1557,7 @@ impl ArrayModule {
 
     /// NUMBERED: ( items -- pairs ) — enumerate: [[0 v0] [1 v1] ...].
     /// Non-arrays (including records) yield an EMPTY array.
+    #[allow(dead_code)]
     fn word_numbered(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let container = context.stack_pop()?;
         let result = match container {
@@ -1849,9 +1830,6 @@ impl ArrayModule {
             "RANGE" => Self::word_range,
                 "( start:number end:number -- numbers:number[] )",
                 "Generate inclusive integer range from start to end (e.g. 1 5 RANGE -> [1,2,3,4,5]). Empty if start > end.";
-            "UNPACK" => Self::word_unpack,
-                "( container:any -- elements:any )",
-                "Unpack array or record elements onto stack (insertion order for records)";
         });
     }
 
@@ -1961,6 +1939,7 @@ impl ArrayModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_unpack(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let container = context.stack_pop()?;
 
