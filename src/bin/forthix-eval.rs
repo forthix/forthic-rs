@@ -339,21 +339,71 @@ fn build_lifting_system_prompt(repo: &Path, fixture: &Path, policy: &Policy) -> 
     format_llm_vocab(&interp, &policy.modules)
 }
 
+/// Extract Forthic code from a model response.
+///
+/// 1. If one or more fenced code blocks (`` ```forthic ... ``` `` or `` ``` ... ``` ``)
+///    appear anywhere in the response (even after/before English prose), returns
+///    the last non-empty fenced block.
+/// 2. Otherwise trims whitespace and strips stray inline backticks around the
+///    whole expression or individual tokens.
 fn strip_code_fences(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("```") {
-        let after_lang = rest
-            .split_once('\n')
-            .map(|(_, body)| body)
-            .unwrap_or(rest);
-        return after_lang
-            .trim_end()
-            .strip_suffix("```")
-            .unwrap_or(after_lang)
-            .trim()
-            .to_string();
+    let mut blocks: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    let mut current: Vec<&str> = Vec::new();
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("```") {
+            if in_fence {
+                let body = current.join("\n").trim().to_string();
+                if !body.is_empty() {
+                    blocks.push(body);
+                }
+                current.clear();
+                in_fence = false;
+            } else {
+                in_fence = true;
+            }
+        } else if in_fence {
+            current.push(line);
+        }
     }
-    trimmed.to_string()
+    // Handle an unclosed trailing fence gracefully
+    if in_fence {
+        let body = current.join("\n").trim().to_string();
+        if !body.is_empty() {
+            blocks.push(body);
+        }
+    }
+    if let Some(last) = blocks.pop() {
+        return last;
+    }
+
+    // No fenced block: strip outer backticks and stray inline backticks per line
+    // while preserving newlines (critical for `# requires:` headers and comments).
+    let trimmed = raw.trim();
+    let unwrapped = trimmed
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or(trimmed)
+        .trim();
+
+    unwrapped
+        .lines()
+        .map(|line| {
+            line.split(' ')
+                .map(|tok| {
+                    if tok.len() >= 2 && tok.starts_with('`') && tok.ends_with('`') {
+                        &tok[1..tok.len() - 1]
+                    } else {
+                        tok
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn grade_candidate(task: &EvalTask, code: &str, repo: &Path, fixture: &Path, policy: &Policy) -> GradeOutcome {
@@ -619,5 +669,35 @@ fn main() -> ExitCode {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_code_fences;
+
+    #[test]
+    fn test_strip_code_fences_extracts_fenced_block_from_prose() {
+        let reply = "Good catch — `LENGTH` was renamed to `COUNT` in v1.0. Here is the fix:\n\n```forthic\n[ 1 2 3 ] COUNT\n```\n\nHope that helps!";
+        assert_eq!(strip_code_fences(reply), "[ 1 2 3 ] COUNT");
+    }
+
+    #[test]
+    fn test_strip_code_fences_prefers_final_corrected_block() {
+        let reply = "Old:\n```\n[ 1 2 ] LENGTH\n```\nCorrected:\n```forthic\n[ 1 2 ] COUNT\n```";
+        assert_eq!(strip_code_fences(reply), "[ 1 2 ] COUNT");
+    }
+
+    #[test]
+    fn test_strip_code_fences_handles_inline_backticks_without_fence() {
+        assert_eq!(
+            strip_code_fences("`14 DAYS AGO TYPE-OF \"datetime\" ==`"),
+            "14 DAYS AGO TYPE-OF \"datetime\" =="
+        );
+        assert_eq!(strip_code_fences("[ 1 2 3 ] `COUNT`"), "[ 1 2 3 ] COUNT");
+        assert_eq!(
+            strip_code_fences("# requires: git, fs\n14 DAYS AGO git.LOG"),
+            "# requires: git, fs\n14 DAYS AGO git.LOG"
+        );
     }
 }
