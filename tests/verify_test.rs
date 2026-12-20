@@ -404,3 +404,37 @@ fn test_if_underflow_hints_when_and_surfaces_in_summary() {
         report.summary
     );
 }
+
+#[test]
+fn test_plus_on_string_caught_pre_flight_with_join_hint() {
+    let interp = Interpreter::standard("UTC");
+    let policy = Policy::new();
+    let expected_hint =
+        "'+' is math-only; for string concatenation use [s1 s2] \"\" JOIN or INTERPOLATE.";
+
+    for script in [r#""a" "b" +"#, r#"1 "b" +"#] {
+        let program = interp.compile(script).unwrap();
+        let report = verify(&program, &policy);
+        assert!(!report.ok, "expected '{script}' to fail pre-flight verify");
+        assert!(
+            report.violations.iter().any(|v| {
+                matches!(
+                    v,
+                    VerifyViolation::StackTypeMismatch {
+                        word,
+                        found: StackType::Str,
+                        hint,
+                        ..
+                    } if word == "+" && hint.contains(expected_hint)
+                )
+            }),
+            "expected '+' Str mismatch hint for '{script}', got: {:?}",
+            report.violations
+        );
+        assert!(
+            report.summary.contains(expected_hint),
+            "expected summary to surface '+' hint for '{script}', got: {}",
+            report.summary
+        );
+    }
+}

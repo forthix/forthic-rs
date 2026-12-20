@@ -93,6 +93,33 @@ fn test_plus_array_errors() {
 }
 
 #[test]
+fn test_plus_string_errors_with_join_hint() {
+    let module = MathModule::new();
+    let word = module.module().find_word("+").unwrap();
+
+    for (a, b) in [
+        (
+            ForthicValue::String("a".to_string()),
+            ForthicValue::String("b".to_string()),
+        ),
+        (
+            ForthicValue::Int(1),
+            ForthicValue::String("b".to_string()),
+        ),
+    ] {
+        let mut ctx = MockContext::new();
+        ctx.stack.push(a);
+        ctx.stack.push(b);
+        let err = word.execute(&mut ctx).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("'+' is math-only; for string concatenation use [s1 s2] \"\" JOIN or INTERPOLATE."),
+            "got: {msg}"
+        );
+    }
+}
+
+#[test]
 fn test_minus() {
     let module = MathModule::new();
     let mut ctx = MockContext::new();

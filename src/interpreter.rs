@@ -90,6 +90,9 @@ pub fn legacy_word_hint(name: &str) -> Option<&'static str> {
         "ERROR" | "THROW" | "RAISE" | "PANIC" => {
             Some("use 'FAIL' (e.g. \"invalid input\" FAIL)")
         }
+        "=" => Some("use '==' for equality or 'val .name STORE' for assignment"),
+        "&&" => Some("use 'AND'"),
+        "||" => Some("use 'OR'"),
         "HAS-KEY?" => Some("use polymorphic 'CONTAINS?' (works on arrays, records, and strings)"),
         "NULL?" => Some("use 'NULL ==' or 'TYPE-OF \"null\" =='"),
         "ARRAY?" => Some("use 'TYPE-OF \"array\" =='"),

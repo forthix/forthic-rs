@@ -77,6 +77,16 @@ impl MathModule {
             });
         }
 
+        if matches!(a, ForthicValue::String(_)) || matches!(b, ForthicValue::String(_)) {
+            return Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "'+' is math-only; for string concatenation use [s1 s2] \"\" JOIN or INTERPOLATE."
+                    .to_string(),
+                location: None,
+                cause: None,
+            });
+        }
+
         let num_a = Self::to_number(&a).unwrap_or(0.0);
         let num_b = Self::to_number(&b).unwrap_or(0.0);
         context.stack_push(Self::number_to_value(num_a + num_b));

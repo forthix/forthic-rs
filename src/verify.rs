@@ -867,6 +867,17 @@ fn check_stack_effects(words: &[Arc<dyn Word>], violations: &mut Vec<VerifyViola
                 let popped: Vec<SymItem> = stack.drain(start..).collect();
                 for (idx, (expected_ty, item)) in sig.inputs.iter().zip(popped.iter()).enumerate() {
                     if let SymItem::Type(found_ty) = item {
+                        if name == "+" && *found_ty == StackType::Str {
+                            violations.push(VerifyViolation::StackTypeMismatch {
+                                word: name.to_string(),
+                                arg_index: idx,
+                                expected: StackType::Float,
+                                found: *found_ty,
+                                hint: "'+' is math-only; for string concatenation use [s1 s2] \"\" JOIN or INTERPOLATE."
+                                    .to_string(),
+                            });
+                            continue;
+                        }
                         if *expected_ty != StackType::Any
                             && *found_ty != StackType::Any
                             && *expected_ty != *found_ty

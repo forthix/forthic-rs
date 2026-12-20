@@ -247,6 +247,15 @@ pub fn format_llm_vocab(interp: &Interpreter, allowed_modules: &BTreeSet<String>
     let mut out = String::from(
         "Forthic v1.0 (left-to-right concatenative dataflow). Return ONLY raw Forthic code.\n\
          Syntax: [ ... ] array | { .k v } record | ( ... ) static block | `val .x STORE` / `.x LOAD` | `{ .opt v } ~>` WordOptions\n\
+         \n\
+         Forthic Idioms (Not Python/JS):\n\
+         - Variables: `.name` is a symbol, NOT a variable read — always use `val .name STORE` and `.name LOAD`.\n\
+         - Strings: `+` is math-only; join strings with `[ \"a\" \"b\" ] \"\" JOIN` or `\"Hello ${name}\" INTERPOLATE` (only `${var}` from `.vars`, never expressions or `{...}`).\n\
+         - Container-first: `GET`, `SET`, `DEL`, `CONTAINS?`, `PICK`, `OMIT` always take the container/haystack first.\n\
+         - Conditionals: `IF` requires 3 args (`cond then else IF`); for 1-branch conditionals use `cond ( action ) WHEN`.\n\
+         - Strict Deck 25 words: `GLUE` and `INDEX-BY` already fail loudly on key conflicts / duplicate IDs — no manual loops needed.\n\
+         - Host writes: `\"content\" \"reports/out.md\" fs.WRITE` (content first, path second; `Landlock` enforces allowed paths).\n\
+         \n\
          Core words by operation:\n",
     );
     for (group_name, words) in CORE_WORD_GROUPS {

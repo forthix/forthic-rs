@@ -314,4 +314,17 @@ fn test_fail_raises_catchable_error_and_legacy_error_hints() {
             "expected hint for '{word}' to mention FAIL, got: {msg}"
         );
     }
+
+    // Compile-time hints for cross-language operators =, &&, ||
+    for (word, expected) in [
+        ("=", "use '==' for equality or 'val .name STORE' for assignment"),
+        ("&&", "use 'AND'"),
+        ("||", "use 'OR'"),
+    ] {
+        let msg = interp4.compile(word).unwrap_err().to_string();
+        assert!(
+            msg.contains(expected),
+            "expected hint for '{word}' to contain '{expected}', got: {msg}"
+        );
+    }
 }
