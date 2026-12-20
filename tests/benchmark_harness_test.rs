@@ -43,6 +43,9 @@ fn test_v1_through_v4_benchmark_harness_produces_report_and_metrics() {
     assert_eq!(metrics["v1"]["forthix_crystallized"]["passed"], 2);
     assert_eq!(metrics["v1"]["crystallized_plumbing_tokens"], 0);
     assert_eq!(metrics["v1"]["python_baseline"]["passed"], 2);
+    // Per-variation Python LOC must exclude unrelated variations, CLI glue, and container fallback
+    assert!(metrics["v1"]["python_loc"].as_u64().unwrap() < 120);
+    assert!(metrics["v3"]["python_loc"].as_u64().unwrap() < 120);
     assert_eq!(metrics["v2"]["pre_flight_blocked"], true);
     assert_eq!(metrics["v2"]["lethal_trifecta_detected"], true);
     #[cfg(target_os = "linux")]

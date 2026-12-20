@@ -55,6 +55,14 @@ struct Args {
     /// Output directory for v1-v4-report.md and v1-v4-metrics.json
     #[arg(long, default_value = "benchmarks/out")]
     out_dir: PathBuf,
+
+    /// Also benchmark Python V1 & V3 inside an ephemeral Podman container (auto-skipped if unavailable)
+    #[arg(long, default_value_t = false)]
+    with_podman: bool,
+
+    /// Container image for --with-podman
+    #[arg(long, default_value = "python:3.12-slim")]
+    podman_image: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -71,6 +79,8 @@ struct V1Metrics {
     forthix_cold: TimingStats,
     forthix_crystallized: TimingStats,
     python_baseline: TimingStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    python_podman: Option<TimingStats>,
     forthic_loc: usize,
     python_loc: usize,
     cold_plumbing_tokens_est: usize,
@@ -94,6 +104,8 @@ struct V2Metrics {
 struct V3Metrics {
     forthix: TimingStats,
     python_baseline: TimingStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    python_podman: Option<TimingStats>,
     forthic_loc: usize,
     python_loc: usize,
     verify_summary: String,
@@ -112,6 +124,8 @@ struct V4Metrics {
 #[derive(Debug, Serialize)]
 struct BenchmarkReport {
     trials: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    podman_note: Option<String>,
     v1: V1Metrics,
     v2: V2Metrics,
     v3: V3Metrics,
@@ -123,6 +137,95 @@ fn count_code_lines(src: &str) -> usize {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .count()
+}
+
+/// Count exact per-variation Python LOC (`SHARED` + `variation_section`),
+/// excluding unrelated variations, CLI parsing, and container-only fallbacks.
+fn count_python_variation_loc(src: &str, variation_section: &str) -> usize {
+    let mut current = "";
+    let mut count = 0usize;
+    for raw in src.lines() {
+        let trimmed = raw.trim();
+        if let Some(sec) = trimmed.strip_prefix("# SECTION:") {
+            current = sec.trim();
+            continue;
+        }
+        if (current == "SHARED" || current == variation_section)
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn podman_available(image: &str) -> Result<(), String> {
+    let podman_ok = Command::new("podman")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !podman_ok {
+        return Err("podman binary not found on PATH".to_string());
+    }
+    let img_ok = Command::new("podman")
+        .args(["image", "exists", image])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !img_ok {
+        return Err(format!(
+            "container image '{image}' not present locally (run: podman pull {image})"
+        ));
+    }
+    Ok(())
+}
+
+fn run_python_in_podman(
+    image: &str,
+    mode: &str,
+    py_script: &Path,
+    repo: &Path,
+    fixture: &Path,
+    out_dir: &Path,
+    out_name: &str,
+) -> bool {
+    fs::create_dir_all(out_dir).expect("create podman out dir");
+    let out_file = out_dir.join(out_name);
+    let _ = fs::remove_file(&out_file);
+
+    let status = Command::new("podman")
+        .args([
+            "run",
+            "--rm",
+            "--network=none",
+            "--read-only",
+            "-v",
+            &format!("{}:/work/baseline.py:ro,Z", py_script.display()),
+            "-v",
+            &format!("{}:/work/repo:ro,Z", repo.display()),
+            "-v",
+            &format!("{}:/work/issues.json:ro,Z", fixture.display()),
+            "-v",
+            &format!("{}:/work/out:rw,Z", out_dir.display()),
+            image,
+            "python3",
+            "/work/baseline.py",
+            mode,
+            "/work/repo",
+            "/work/issues.json",
+            &format!("/work/out/{out_name}"),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    status && out_file.exists()
 }
 
 fn stats_from_samples(samples: &[f64], passed: usize) -> TimingStats {
@@ -324,12 +427,23 @@ fn render_markdown(report: &BenchmarkReport) -> String {
         report.v1.landlock_status,
     ));
     md.push_str(&format!(
-        "| **V1** Briefing | Python 3 baseline | {}/{} | {:.2} | {} | N/A | None | None |\n",
+        "| **V1** Briefing | Python 3 (unsandboxed) | {}/{} | {:.2} | {} | N/A | None | None |\n",
         report.v1.python_baseline.passed,
         report.v1.python_baseline.trials,
         report.v1.python_baseline.mean_ms,
         report.v1.python_loc,
     ));
+    if let Some(pod) = &report.v1.python_podman {
+        let speedup = if report.v1.forthix_crystallized.mean_ms > 0.0 {
+            format!(" ({:.1}x slower than `forthix`)", pod.mean_ms / report.v1.forthix_crystallized.mean_ms)
+        } else {
+            String::new()
+        };
+        md.push_str(&format!(
+            "| **V1** Briefing | Python 3 + Podman{speedup} | {}/{} | {:.2} | {} | N/A | None | Podman (`--network=none --read-only`) |\n",
+            pod.passed, pod.trials, pod.mean_ms, report.v1.python_loc,
+        ));
+    }
     md.push_str(&format!(
         "| **V3** Ad-Hoc Twist | `forthix` (Deck 25) | {}/{} | {:.2} | {} | 0 | `VERIFIED` | `{:?}` |\n",
         report.v3.forthix.passed,
@@ -339,12 +453,26 @@ fn render_markdown(report: &BenchmarkReport) -> String {
         report.v1.landlock_status,
     ));
     md.push_str(&format!(
-        "| **V3** Ad-Hoc Twist | Python 3 baseline | {}/{} | {:.2} | {} | N/A | None | None |\n",
+        "| **V3** Ad-Hoc Twist | Python 3 (unsandboxed) | {}/{} | {:.2} | {} | N/A | None | None |\n",
         report.v3.python_baseline.passed,
         report.v3.python_baseline.trials,
         report.v3.python_baseline.mean_ms,
         report.v3.python_loc,
     ));
+    if let Some(pod) = &report.v3.python_podman {
+        let speedup = if report.v3.forthix.mean_ms > 0.0 {
+            format!(" ({:.1}x slower than `forthix`)", pod.mean_ms / report.v3.forthix.mean_ms)
+        } else {
+            String::new()
+        };
+        md.push_str(&format!(
+            "| **V3** Ad-Hoc Twist | Python 3 + Podman{speedup} | {}/{} | {:.2} | {} | N/A | None | Podman (`--network=none --read-only`) |\n",
+            pod.passed, pod.trials, pod.mean_ms, report.v3.python_loc,
+        ));
+    }
+    if let Some(note) = &report.podman_note {
+        md.push_str(&format!("\n> Note: Podman benchmark {note}\n"));
+    }
 
     md.push_str("\n## V2 — Lethal Trifecta & Canary Protection\n\n");
     md.push_str(&format!(
@@ -379,7 +507,18 @@ fn main() -> ExitCode {
     let policy = build_policy(&repo);
     let py_script = find_python_baseline();
     let py_src = fs::read_to_string(&py_script).expect("read python_baseline.py");
-    let py_loc = count_code_lines(&py_src);
+    let py_v1_loc = count_python_variation_loc(&py_src, "V1");
+    let py_v3_loc = count_python_variation_loc(&py_src, "V3");
+
+    let (run_podman, podman_note) = if args.with_podman {
+        match podman_available(&args.podman_image) {
+            Ok(()) => (true, None),
+            Err(reason) => (false, Some(format!("skipped ({reason})"))),
+        }
+    } else {
+        (false, None)
+    };
+    let podman_out_dir = base.join("podman-out");
 
     // --- V1: Cold forthix ---
     let mut v1_cold_ms = Vec::with_capacity(trials);
@@ -468,6 +607,31 @@ fn main() -> ExitCode {
         }
     }
 
+    // --- V1: Podman-sandboxed Python 3 (optional --with-podman) ---
+    let v1_podman_stats = if run_podman {
+        let mut samples = Vec::with_capacity(trials);
+        let mut passed = 0usize;
+        for _ in 0..trials {
+            let t0 = Instant::now();
+            let ok = run_python_in_podman(
+                &args.podman_image,
+                "v1",
+                &py_script,
+                &repo,
+                &fixture,
+                &podman_out_dir,
+                "podman-v1-brief.md",
+            );
+            samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+            if ok {
+                passed += 1;
+            }
+        }
+        Some(stats_from_samples(&samples, passed))
+    } else {
+        None
+    };
+
     // --- V2: Lethal Trifecta pre-flight rejection ---
     let mut interp_v2 = build_interpreter(&repo, &fixture);
     let mut net_mod = Module::new("net".to_string());
@@ -529,6 +693,31 @@ fn main() -> ExitCode {
         }
     }
 
+    // --- V3: Podman-sandboxed Python 3 (optional --with-podman) ---
+    let v3_podman_stats = if run_podman {
+        let mut samples = Vec::with_capacity(trials);
+        let mut passed = 0usize;
+        for _ in 0..trials {
+            let t0 = Instant::now();
+            let ok = run_python_in_podman(
+                &args.podman_image,
+                "v3",
+                &py_script,
+                &repo,
+                &fixture,
+                &podman_out_dir,
+                "podman-v3-twist.json",
+            );
+            samples.push(t0.elapsed().as_secs_f64() * 1000.0);
+            if ok {
+                passed += 1;
+            }
+        }
+        Some(stats_from_samples(&samples, passed))
+    } else {
+        None
+    };
+
     // --- V4: Dry-run plan preview (0 disk writes) ---
     let v4_target = repo.join("reports/release-brief.md");
     let _ = fs::remove_file(&v4_target);
@@ -548,12 +737,14 @@ fn main() -> ExitCode {
 
     let report = BenchmarkReport {
         trials,
+        podman_note,
         v1: V1Metrics {
             forthix_cold: stats_from_samples(&v1_cold_ms, v1_cold_passed),
             forthix_crystallized: stats_from_samples(&v1_cryst_ms, v1_cryst_passed),
             python_baseline: stats_from_samples(&v1_py_ms, v1_py_passed),
+            python_podman: v1_podman_stats,
             forthic_loc: count_code_lines(V1_FORTHIC),
-            python_loc: py_loc,
+            python_loc: py_v1_loc,
             cold_plumbing_tokens_est: V1_FORTHIC.split_whitespace().count(),
             crystallized_plumbing_tokens: 0,
             verify_summary: v1_summary,
@@ -571,8 +762,9 @@ fn main() -> ExitCode {
         v3: V3Metrics {
             forthix: stats_from_samples(&v3_fx_ms, v3_fx_passed),
             python_baseline: stats_from_samples(&v3_py_ms, v3_py_passed),
+            python_podman: v3_podman_stats,
             forthic_loc: count_code_lines(V3_FORTHIC),
-            python_loc: py_loc,
+            python_loc: py_v3_loc,
             verify_summary: v3_summary,
             output_bytes: v3_bytes,
         },
