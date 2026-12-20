@@ -49,13 +49,13 @@ impl RecordModule {
         register_words!(module, {
             "GET" => Self::word_get,
                 "( container:any path:any -- value:any )",
-                "Get value at key, jq-style path, or dynamic path array (e.g. rec \"role\" GET, resp \".users[].email\" GET). Returns null on miss; errors with a hint when reading a field from a list.";
+                "Get value at .field, jq path, or dynamic path array (e.g. { .role \"admin\" } .role GET, resp \".users[].email\" GET). Returns null on miss; errors with a hint when reading a field from a list.";
             "SET" => Self::word_set,
                 "( container:any path:any value:any -- container:any )",
-                "Set value at key, jq-style path, or dynamic path array (e.g. rec \"role\" \"admin\" SET). Auto-creates missing intermediates.";
+                "Set value at .field, jq path, or dynamic path array (e.g. { .role \"user\" } .role \"admin\" SET). Auto-creates missing intermediates.";
             "DEL" => Self::word_del,
                 "( container:any path:any -- container:any )",
-                "Delete value at key, jq-style path, or dynamic path array (e.g. rec \"secret\" DEL; copy-on-write; no-op if missing).",
+                "Delete value at .field, jq path, or dynamic path array (e.g. { .secret 1 } .secret DEL; copy-on-write; no-op if missing).",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(true, Some("deleted key/value dropped")),
                     ..WordMetadata::default()
@@ -130,8 +130,20 @@ impl RecordModule {
     /// (uniform `container path` order). Empty path replaces the whole container;
     /// a NULL/scalar container is replaced by the kind the first segment needs.
     fn word_set(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
-        let value = context.stack_pop()?;
-        let path = context.stack_pop()?;
+        let raw_value = context.stack_pop_raw()?;
+        let raw_path = context.stack_pop_raw()?;
+        if matches!(raw_value, ForthicValue::DotSymbol(_))
+            && !matches!(raw_path, ForthicValue::DotSymbol(_))
+        {
+            return Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "Reversed arguments to SET: put .path before value (e.g. { .role \"user\" } .role \"admin\" SET)".to_string(),
+                location: None,
+                cause: None,
+            });
+        }
+        let value = raw_value.unwrap_dot_symbol();
+        let path = raw_path.unwrap_dot_symbol();
         let mut container = context.stack_pop()?;
         let segments = parse_jq_path(&path)?;
 

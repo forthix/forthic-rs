@@ -663,7 +663,7 @@ impl ArrayModule {
                 "Return the first item where predicate block returns truthy, or null if none (short-circuits)";
             "SORT" => Self::word_sort,
                 "( container:any[] [options:WordOptions] -- sorted:any[] )",
-                "Stable sort (ascending by default; null sorts last; e.g. items { .by \"date\" .desc true } ~> SORT). Options: { .by field_or_block .desc true } ~>.";
+                "Stable sort (ascending by default; null sorts last; e.g. items { .by .date .desc true } ~> SORT). Options: { .by .field|block .desc true } ~>.";
         });
     }
 
@@ -671,31 +671,31 @@ impl ArrayModule {
         register_words!(module, {
             "GROUP-BY" => Self::word_group_by,
                 "( items:any key_or_block:string|block [options:WordOptions] -- grouped:record )",
-                "Partition items into fibers keyed by field name or ( ... ) block (lossless). Options: with_key (bool).",
+                "Partition items into fibers keyed by .field or ( ... ) block (lossless; e.g. items .label GROUP-BY). Options: with_key (bool).",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(false, None::<&str>),
-                    lifting: LiftingMeta::new("Partition items into fibers by field name or block"),
+                    lifting: LiftingMeta::new("Partition items into fibers by .field or block"),
                     ..WordMetadata::default()
                 };
             "INDEX-BY" => Self::word_index_by,
                 "( items:any[] key_or_block:string|block -- indexed:record )",
-                "Deck 25.15 unique 1-to-1 fiber: index items by field name or block, erroring loudly on duplicate key collision.",
+                "Deck 25.15 unique 1-to-1 fiber: index items by .field or block, erroring loudly on duplicate key collision (e.g. users .id INDEX-BY).",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(false, None::<&str>),
-                    lifting: LiftingMeta::new("Index items 1-to-1 by field or block; errors on key collision"),
+                    lifting: LiftingMeta::new("Index items 1-to-1 by .field or block; errors on key collision"),
                     ..WordMetadata::default()
                 };
             "JOIN-BY" => Self::word_join_by,
                 "( left:any[] right:any[] key_or_block:string|block -- joined:record )",
-                "Deck 25 pullback: align two collections by matching key/block into { key: { left: [...], right: [...] } } (e.g. left right \"label\" JOIN-BY).",
+                "Deck 25 pullback: align two collections by matching .field/block into { key: { left: [...], right: [...] } } (e.g. .commits LOAD .issues LOAD .label JOIN-BY).",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(true, Some("unmatched left/right items excluded by pullback")),
-                    lifting: LiftingMeta::new("Pullback: join two collections on matching field or block"),
+                    lifting: LiftingMeta::new("Pullback: join two collections on matching .field or block"),
                     ..WordMetadata::default()
                 };
             "MERGE-BY" => Self::word_merge_by,
                 "( left:any[] right:any[] key_or_block:string|block -- merged:record )",
-                "Deck 25 pushout: combine two collections across the union of keys into { key: { left: [...], right: [...] } } (e.g. left right \"label\" MERGE-BY).",
+                "Deck 25 pushout: combine two collections across the union of keys into { key: { left: [...], right: [...] } } (e.g. .commits LOAD .issues LOAD .label MERGE-BY).",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(false, None::<&str>),
                     lifting: LiftingMeta::new("Pushout: outer-align two collections across union of keys"),
@@ -1766,7 +1766,7 @@ impl ArrayModule {
         register_words!(module, {
             "UNIQUE" => Self::word_unique,
                 "( array:any[] [options:WordOptions] -- array:any[] )",
-                "Remove duplicates from array (keeps first occurrence). Options: { .by field_or_block } ~>.",
+                "Remove duplicates from array (keeps first occurrence; e.g. items { .by .id } ~> UNIQUE). Options: { .by .field|block } ~>.",
                 WordMetadata {
                     properties: WordProperties::pure().with_idempotent(true).with_lossy(true, Some("duplicate elements dropped")),
                     ..WordMetadata::default()

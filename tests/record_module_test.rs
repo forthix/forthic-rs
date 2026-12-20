@@ -217,3 +217,36 @@ fn test_values() {
         panic!("Expected array");
     }
 }
+
+#[test]
+fn test_set_reversed_arg_guard_and_dot_symbol_paths() {
+    let mut interp = forthic::Interpreter::standard("UTC");
+
+    // Reversed args: `{ .role "user" } "admin" .role SET` triggers the exact guiding error
+    let err = interp
+        .run(r#"{ .role "user" } "admin" .role SET"#)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains(
+            "Reversed arguments to SET: put .path before value (e.g. { .role \"user\" } .role \"admin\" SET)"
+        ),
+        "got: {err}"
+    );
+
+    // Canonical .field order succeeds
+    let mut interp2 = forthic::Interpreter::standard("UTC");
+    interp2
+        .run(r#"{ .role "user" } .role "admin" SET .role GET"#)
+        .unwrap();
+    assert_eq!(
+        interp2.stack_pop().unwrap(),
+        ForthicValue::String("admin".into())
+    );
+
+    // Dynamic string and array paths continue to succeed
+    let mut interp3 = forthic::Interpreter::standard("UTC");
+    interp3
+        .run(r#"{ .role "user" } "role" "admin" SET ["a.b" 0] 42 SET ["a.b" 0] GET"#)
+        .unwrap();
+    assert_eq!(interp3.stack_pop().unwrap(), ForthicValue::Int(42));
+}

@@ -223,7 +223,7 @@ impl BooleanModule {
         register_words!(module, {
             "CONTAINS?" => Self::word_contains_q,
                 "( haystack:any needle:any -- bool:boolean )",
-                "Polymorphic membership (container-first; e.g. [1 2] 2 CONTAINS? / { .a 1 } \"a\" CONTAINS?): array element, record key presence (even if null), or string substring.";
+                "Polymorphic membership (container-first; e.g. [1 2] 2 CONTAINS? / { .a 1 } .a CONTAINS?): array element, record key presence (even if null), or string substring.";
             "ANY?" => Self::word_any_q,
                 "( bools:boolean[] -- result:boolean )",
                 "Returns true if any element of the array is truthy. False for empty array.";

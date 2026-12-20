@@ -176,14 +176,14 @@ impl MathModule {
                 };
             "MAX" => Self::word_max,
                 "( items:any [options:WordOptions] -- max:any )",
-                "Maximum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the largest projected key.",
+                "Maximum of an array of numbers (or two scalars; e.g. items { .by .score } ~> MAX). Options: { .by .field|block } ~> returns the item with the largest projected key.",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(true, Some("non-maximum elements dropped")),
                     ..WordMetadata::default()
                 };
             "MIN" => Self::word_min,
                 "( items:any [options:WordOptions] -- min:any )",
-                "Minimum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the smallest projected key.",
+                "Minimum of an array of numbers (or two scalars; e.g. items { .by .score } ~> MIN). Options: { .by .field|block } ~> returns the item with the smallest projected key.",
                 WordMetadata {
                     properties: WordProperties::pure().with_lossy(true, Some("non-minimum elements dropped")),
                     ..WordMetadata::default()

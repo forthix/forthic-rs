@@ -609,7 +609,7 @@ fn main() -> ExitCode {
                 (g1, None)
             } else {
                 let feedback_prompt = format!(
-                    "Original task:\n{}\n\nYour previous Forthic attempt:\n{}\n\nFailed with ({:?}):\n{}\n\nFix the error and return ONLY the corrected Forthic v1.0 code.",
+                    "Original task:\n{}\n\nYour previous Forthic attempt:\n{}\n\nFailed with ({:?}):\n{}\n\nReturn ONLY the corrected Forthic code inside a ```forthic fenced block with no explanation.",
                     task.prompt,
                     cand1,
                     g1.category,

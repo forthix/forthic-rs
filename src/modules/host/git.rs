@@ -17,7 +17,7 @@ use std::sync::Arc;
 const HERO_FLOW_PATTERN: &str = r#"# requires: git, github, fs, llm
 14 DAYS AGO git.LOG                                    .commits STORE
 "forthic/forthic-rs" "open" github.ISSUES              .issues  STORE
-.commits LOAD .issues LOAD  "label" JOIN-BY            .joined  STORE
+.commits LOAD .issues LOAD  .label JOIN-BY             .joined  STORE
 .joined LOAD "Draft release notes & highlight open risks" llm.ASK  "reports/release-brief.md" fs.WRITE"#;
 
 const COMMIT_DELIMITER: &str = "---FORTHIC-GIT-COMMIT---";
@@ -89,7 +89,7 @@ impl Word for GitLogWord {
         )
         .with_examples([
             "14 DAYS AGO git.LOG",
-            "\"2026-12-01\" git.LOG \"label\" GROUP-BY",
+            "\"2026-12-01\" git.LOG .label GROUP-BY",
         ])
         .with_flow_pattern(HERO_FLOW_PATTERN)
     }

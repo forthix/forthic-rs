@@ -22,7 +22,7 @@ use std::sync::Arc;
 const HERO_FLOW_PATTERN: &str = r#"# requires: git, github, fs, llm
 14 DAYS AGO git.LOG                                    .commits STORE
 "forthic/forthic-rs" "open" github.ISSUES              .issues  STORE
-.commits LOAD .issues LOAD  "label" JOIN-BY            .joined  STORE
+.commits LOAD .issues LOAD  .label JOIN-BY             .joined  STORE
 .joined LOAD "Draft release notes & highlight open risks" llm.ASK  "reports/release-brief.md" fs.WRITE"#;
 
 /// Environment variable overriding live GitHub API calls with a local JSON fixture.
@@ -103,7 +103,7 @@ impl Word for GithubIssuesWord {
         )
         .with_examples([
             "\"forthic/forthic-rs\" \"open\" github.ISSUES",
-            "\"forthic/forthic-rs\" \"open\" github.ISSUES \"label\" GROUP-BY",
+            "\"forthic/forthic-rs\" \"open\" github.ISSUES .label GROUP-BY",
         ])
         .with_flow_pattern(HERO_FLOW_PATTERN)
     }
