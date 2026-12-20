@@ -1073,10 +1073,12 @@ fn mcp_tool_vocab(repo: &Path, fixture: Option<&Path>, policy: &Policy) -> serde
     }
     words.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
 
+    let concise_prompt = forthic::vocab::format_llm_vocab(&interp, &policy.modules);
     serde_json::json!({
         "ok": true,
         "modules": allowed_modules,
         "flow_pattern": flow_pattern,
+        "prompt": concise_prompt,
         "words": words,
     })
 }

@@ -23,6 +23,7 @@ pub mod sandbox;
 pub mod tokenizer;
 pub mod utils;
 pub mod verify;
+pub mod vocab;
 pub mod word_options;
 
 // Re-export commonly used types
@@ -40,6 +41,7 @@ pub use policy::{
 pub use sandbox::{enforce_capabilities, SandboxError, SandboxStatus};
 pub use tokenizer::{Token, TokenType, Tokenizer};
 pub use verify::{verify, Policy, VerifyReport, VerifyViolation};
+pub use vocab::{format_llm_vocab, format_trait_badges, format_word_line};
 pub use word_options::WordOptions;
 
 // Re-export modules

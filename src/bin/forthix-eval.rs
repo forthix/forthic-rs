@@ -18,7 +18,8 @@ use forthic::modules::host::{
     GithubHostConfig, LlmHostConfig,
 };
 use forthic::policy::Capability;
-use forthic::verify::{format_capability, verify, Policy};
+use forthic::verify::{verify, Policy};
+use forthic::vocab::format_llm_vocab;
 use forthic::{ForthicValue, Interpreter};
 use serde::Serialize;
 use serde_json::json;
@@ -335,38 +336,7 @@ fn build_eval_policy(repo: &Path) -> Policy {
 
 fn build_lifting_system_prompt(repo: &Path, fixture: &Path, policy: &Policy) -> String {
     let interp = build_eval_interpreter(repo, fixture);
-    let app = interp.get_app_module();
-    let mut vocab_lines = Vec::new();
-    for mod_name in &policy.modules {
-        let prefix = format!("{mod_name}.");
-        for w in app.words() {
-            if w.name().starts_with(&prefix) {
-                let lift = w.lifting();
-                let caps: Vec<String> = w.capabilities().iter().map(format_capability).collect();
-                vocab_lines.push(format!(
-                    "- {} [{}]: {} (e.g. {})",
-                    w.name(),
-                    caps.join(", "),
-                    lift.description,
-                    lift.examples.first().cloned().unwrap_or_default()
-                ));
-            }
-        }
-    }
-    vocab_lines.sort();
-
-    format!(
-        "You are writing Forthic v1.0 (left-to-right concatenative dataflow). Return ONLY raw Forthic code (no explanation).\n\
-         Rules:\n\
-         - Delimiters: [ ... ] array, {{ .k v }} record, ( ... ) static code block.\n\
-         - Lexical variables: `value .name STORE` and `.name LOAD` (never VARIABLES/!/@).\n\
-         - Lenses: `container path GET`, `container path value SET`, `container path DEL`.\n\
-         - Conversions: `FROM-JSON`, `TO-JSON`, `TO-STRING`, `TO-INT`, `TO-FLOAT`, `COUNT`.\n\
-         - Durations: `14 DAYS AGO`.\n\
-         - Deck 25 shapes: `GROUP-BY`, `INDEX-BY`, `JOIN-BY`, `MERGE-BY`, `GLUE`, `FILTER`, `MAP`, `EACH`.\n\
-         - Host words require static `# requires: ...` headers and module prefixes:\n{}\n",
-        vocab_lines.join("\n")
-    )
+    format_llm_vocab(&interp, &policy.modules)
 }
 
 fn strip_code_fences(raw: &str) -> String {

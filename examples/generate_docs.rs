@@ -12,6 +12,7 @@ use forthic::modules::standard::{
     ArrayModule, BooleanModule, CoreModule, DateTimeModule, JSONModule, MathModule, RecordModule,
     StringModule,
 };
+use forthic::vocab::format_trait_badges;
 
 fn main() {
     let modules: Vec<(&str, Module)> = vec![
@@ -35,12 +36,25 @@ fn main() {
 
     for (name, module) in &modules {
         out.push_str(&format!("\n## {name}\n\n"));
-        for (word, doc) in module.word_docs() {
-            out.push_str(&format!(
-                "- **`{word}`** `{}` — {}\n",
-                doc.stack_effect, doc.description
-            ));
-            documented += 1;
+        for word in module.exportable_words() {
+            if let Some(doc) = word.doc() {
+                let badges = format_trait_badges(word.as_ref());
+                let badge_str = if badges.is_empty() {
+                    String::new()
+                } else {
+                    let rendered: Vec<String> =
+                        badges.into_iter().map(|b| format!("`[{b}]`")).collect();
+                    format!(" {}", rendered.join(" "))
+                };
+                out.push_str(&format!(
+                    "- **`{}`** `{}` — {}{}\n",
+                    word.name(),
+                    doc.stack_effect,
+                    doc.description,
+                    badge_str
+                ));
+                documented += 1;
+            }
         }
         let undocumented: Vec<String> = module
             .exportable_words()
