@@ -151,45 +151,22 @@ fn test_sort_non_array_passes_through() {
     assert_eq!(run("NULL SORT"), ForthicValue::Null);
 }
 
-#[test]
-fn test_sort_by_stable_ties() {
-    // Equal keys keep input order (decorate-stable-sort-undecorate)
-    assert_eq!(
-        run("[ 21 11 22 12 ] ( 10 MOD ) SORT-BY"),
-        ints(&[21, 11, 22, 12])
-    );
-    assert_eq!(run("[ 3 1 2 ] ( DUP * ) SORT-BY"), ints(&[1, 2, 3]));
-}
 
-#[test]
-fn test_min_by_max_by() {
-    assert_eq!(run("[ 3 1 2 ] ( DUP * ) MIN-BY"), ForthicValue::Int(1));
-    assert_eq!(run("[ 3 1 2 ] ( DUP * ) MAX-BY"), ForthicValue::Int(3));
-    // Empty and non-array -> NULL
-    assert_eq!(run("[ ] ( DUP ) MIN-BY"), ForthicValue::Null);
-    assert_eq!(run("NULL ( DUP ) MAX-BY"), ForthicValue::Null);
-    // Ties keep the EARLIEST element: both have key 1
-    assert_eq!(run("[ -1 1 ] ( DUP * ) MIN-BY"), ForthicValue::Int(-1));
-}
 
-#[test]
-fn test_unique_by_keeps_first() {
-    assert_eq!(run("[ 21 11 31 12 ] ( 10 MOD ) UNIQUE-BY"), ints(&[21, 12]));
-}
 
 
 // ===== Grouping =====
 
 #[test]
 fn test_group_by() {
-    let result = run("[ 1 2 3 4 5 ] ( 2 MOD ) GROUP-BY");
+    let result = run("[ 1 2 3 4 5 ] ( 3 < ) GROUP-BY");
     assert_eq!(
         record_keys(&result),
-        vec!["1", "0"],
+        vec!["true", "false"],
         "first-encounter order"
     );
-    assert_eq!(rec_get(&result, "1"), &ints(&[1, 3, 5]));
-    assert_eq!(rec_get(&result, "0"), &ints(&[2, 4]));
+    assert_eq!(rec_get(&result, "true"), &ints(&[1, 2]));
+    assert_eq!(rec_get(&result, "false"), &ints(&[3, 4, 5]));
 }
 
 #[test]

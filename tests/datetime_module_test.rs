@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
+use chrono::{Datelike, NaiveDate};
 use forthic::literals::ForthicValue;
 use forthic::module::{InterpreterContext, Module};
 use forthic::modules::standard::DateTimeModule;
@@ -88,41 +88,7 @@ fn test_now() {
 
 // Conversion To Tests
 
-#[test]
-fn test_to_time_from_string() {
-    let module = DateTimeModule::new();
-    let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("TO-TIME").unwrap();
-    ctx.stack.push(ForthicValue::String("14:30".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    let result = ctx.stack.pop().unwrap();
-    if let ForthicValue::Time(t) = result {
-        assert_eq!(t.hour(), 14);
-        assert_eq!(t.minute(), 30);
-    } else {
-        panic!("Expected time");
-    }
-}
-
-#[test]
-fn test_to_time_am_pm() {
-    let module = DateTimeModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("TO-TIME").unwrap();
-    ctx.stack.push(ForthicValue::String("2:30 PM".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    let result = ctx.stack.pop().unwrap();
-    if let ForthicValue::Time(t) = result {
-        assert_eq!(t.hour(), 14);
-        assert_eq!(t.minute(), 30);
-    } else {
-        panic!("Expected time");
-    }
-}
 
 #[test]
 fn test_to_date_from_string() {
@@ -157,22 +123,6 @@ fn test_to_datetime_from_timestamp() {
     assert!(matches!(result, ForthicValue::DateTime(_)));
 }
 
-#[test]
-fn test_at_combine_date_and_time() {
-    let module = DateTimeModule::new();
-    let mut ctx = MockContext::new();
-
-    let date = NaiveDate::from_ymd_opt(2024, 1, 15).unwrap();
-    let time = NaiveTime::from_hms_opt(14, 30, 0).unwrap();
-
-    let word = module.module().find_word("AT").unwrap();
-    ctx.stack.push(ForthicValue::Date(date));
-    ctx.stack.push(ForthicValue::Time(time));
-    word.execute(&mut ctx).unwrap();
-
-    let result = ctx.stack.pop().unwrap();
-    assert!(matches!(result, ForthicValue::DateTime(_)));
-}
 
 // Conversion From Tests
 

@@ -25,10 +25,10 @@ The core interpreter is deliberately **synchronous** — words execute on the ca
 * **Three-delimiter grammar**: `[ ... ]` arrays, `{ .k v ... }` record literals, and `( ... )` statically compiled code blocks with automatic lexical `.vars` capture
 * **Lexical variables**: `value .name STORE` and `.name LOAD` (no declaration boilerplate)
 * **Unified path lenses**: `container path GET`, `container path value SET`, and `container path DEL` supporting dot/jq paths (`.users[].email`) and path arrays (`["a.b" 0 "name"]`)
-* **Explicit conversions & `?` predicates**: `TO-JSON` / `FROM-JSON`, `TO-STRING`, `TO-INT`, `TO-FLOAT`, `TO-DATE`, `DATE-TO-STRING`, polymorphic `COUNT`, and `?`-suffixed predicates (`EMPTY?`, `ANY?`, `ALL?`, `CONTAINS?`, `HAS-KEY?`, `OK?`, `ERROR?`)
+* **Explicit conversions & `?` predicates**: `TO-JSON` (`{ .pretty true } ~>`) / `FROM-JSON`, `TO-STRING` (`{ .digits n } ~>`), `TO-INT`, `TO-FLOAT`, `TO-DATE`, `TO-DATETIME`, polymorphic `COUNT`, and `?`-suffixed predicates (`EMPTY?`, `ANY?`, `ALL?`, `CONTAINS?`, `HAS-KEY?`, `OK?`, `ERROR?`)
 * **Categorical data shapes**: `FILTER`, `MAP`, `EACH`, `ZIP`, `GROUP-BY`, `INDEX-BY`, `JOIN-BY`, `MERGE-BY`, `GLUE`, `REDUCE`, `FLATTEN`
 * **Static capability verification & sandboxing**: compile-before-run (`Interpreter::compile`), `# requires:` headers with mandatory `module.WORD` prefixes, `verify(&program, &policy)` with lethal-trifecta checks, and Linux `Landlock` enforcement (`enforce_capabilities`)
-* **Error handling as data**: `( ... ) TRY` yields `{ .ok value }` or `{ .error { ... } }`; `UNWRAP` / `UNWRAP-OR`
+* **Error handling as data**: `( ... ) TRY` yields `{ .ok value }` or `{ .error { ... } }`; `UNWRAP` (with optional `{ .default val } ~>`)
 
 ## `forthix` CLI & MCP server
 

@@ -113,17 +113,7 @@ fn test_ok_and_error_discriminate() {
     assert_eq!(run("( + ) TRY ERROR?"), ForthicValue::Bool(true));
 }
 
-#[test]
-fn test_unwrap_or_fallbacks() {
-    assert_eq!(run("( 5 ) TRY 0 UNWRAP-OR"), ForthicValue::Int(5));
-    assert_eq!(run("( + ) TRY 0 UNWRAP-OR"), ForthicValue::Int(0));
-}
 
-#[test]
-fn test_unwrap_or_ok_null_beats_default() {
-    // Failure is not nullness
-    assert_eq!(run("( NULL ) TRY 99 UNWRAP-OR"), ForthicValue::Null);
-}
 
 #[test]
 fn test_unwrap_is_structural() {

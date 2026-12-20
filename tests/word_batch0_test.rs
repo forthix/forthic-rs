@@ -52,28 +52,7 @@ fn test_classic_identity_is_gone() {
 
 // ===== CONCAT (single contract) =====
 
-#[test]
-fn test_concat_joins_string_arrays() {
-    assert_eq!(
-        run("[ 'a' 'b' 'c' ] CONCAT"),
-        ForthicValue::String("abc".to_string())
-    );
-    // Null elements become empty strings (ts contract)
-    assert_eq!(
-        run("[ 'a' NULL 'b' ] CONCAT"),
-        ForthicValue::String("ab".to_string())
-    );
-}
 
-#[test]
-fn test_concat_rejects_two_strings() {
-    let mut interp = Interpreter::standard("UTC");
-    let err = interp.run("'a' 'b' CONCAT").unwrap_err();
-    assert!(
-        err.to_string().contains("[s1 s2] CONCAT"),
-        "helpful message: {err}"
-    );
-}
 
 // ===== RANGE =====
 

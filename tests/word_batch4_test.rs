@@ -40,18 +40,6 @@ fn b(v: bool) -> ForthicValue {
 
 // ===== SUBSTR / SPLICE =====
 
-#[test]
-fn test_substr_js_slice_semantics() {
-    assert_eq!(run("'hello' 1 3 SUBSTR"), s("el"));
-    // Negative indices count from the end
-    assert_eq!(run("'hello' -3 -1 SUBSTR"), s("ll"));
-    // Out-of-range clamps; crossed range is empty
-    assert_eq!(run("'hi' 0 99 SUBSTR"), s("hi"));
-    assert_eq!(run("'hello' 3 1 SUBSTR"), s(""));
-    assert_eq!(run("NULL 0 2 SUBSTR"), s(""));
-    // Char indices — astral chars never split (ts can cut a surrogate)
-    assert_eq!(run("'a🦀b' 1 2 SUBSTR"), s("🦀"));
-}
 
 
 // ===== STARTS-WITH? / ENDS-WITH? / TRIM-PREFIX / TRIM-SUFFIX =====
@@ -94,35 +82,7 @@ fn test_re_match_returns_groups_array() {
     assert_eq!(run(r"NULL 'a' RE-MATCH"), ForthicValue::Null);
 }
 
-#[test]
-fn test_re_match_all_prefers_group_one() {
-    // With a capture group: collect group 1 per match
-    assert_eq!(run(r"'a=1, b=2' '(\w)=\d' RE-MATCH-ALL"), strs(&["a", "b"]));
-    // Without groups: full matches
-    assert_eq!(run(r"'a1b22' '\d+' RE-MATCH-ALL"), strs(&["1", "22"]));
-    assert_eq!(run(r"'abc' '\d' RE-MATCH-ALL"), ForthicValue::Array(vec![]));
-    assert_eq!(run(r"NULL 'a' RE-MATCH-ALL"), ForthicValue::Array(vec![]));
-}
 
-#[test]
-fn test_re_replace_normalizes_js_backrefs() {
-    assert_eq!(
-        run(r"'hello world' 'o' '0' RE-REPLACE"),
-        s("hell0 w0rld"),
-        "replaces ALL matches"
-    );
-    // JS $1 backrefs work even when followed by a word character (raw rs
-    // regex syntax would read $1x as a group NAMED '1x')
-    assert_eq!(run(r"'ab' '(a)(b)' '$2$1x' RE-REPLACE"), s("bax"));
-    // $& is the whole match; $$ is a literal dollar
-    assert_eq!(run(r"'hi' 'hi' '<$&>' RE-REPLACE"), s("<hi>"));
-    assert_eq!(run(r"'x' 'x' '$$5' RE-REPLACE"), s("$5"));
-    // NULL contracts: null string stays NULL; null pattern is a no-op;
-    // null replacement deletes matches
-    assert_eq!(run(r"NULL 'a' 'b' RE-REPLACE"), ForthicValue::Null);
-    assert_eq!(run(r"'ab' NULL 'x' RE-REPLACE"), s("ab"));
-    assert_eq!(run(r"'a1b' '\d' NULL RE-REPLACE"), s("ab"));
-}
 
 #[test]
 fn test_invalid_regex_is_a_clean_error() {

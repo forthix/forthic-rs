@@ -91,37 +91,7 @@ fn test_to_str_bool() {
     );
 }
 
-#[test]
-fn test_url_encode() {
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("URL-ENCODE").unwrap();
-    ctx.stack
-        .push(ForthicValue::String("hello world".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(
-        ctx.stack.pop(),
-        Some(ForthicValue::String("hello%20world".to_string()))
-    );
-}
-
-#[test]
-fn test_url_decode() {
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("URL-DECODE").unwrap();
-    ctx.stack
-        .push(ForthicValue::String("hello%20world".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(
-        ctx.stack.pop(),
-        Some(ForthicValue::String("hello world".to_string()))
-    );
-}
 
 // Transform Tests
 
@@ -217,38 +187,7 @@ fn test_join() {
     );
 }
 
-#[test]
-fn test_concat_two_strings_rejected() {
-    // The variable-arity two-string form was removed (it popped a different
-    // number of stack items depending on argument type — ts contract is
-    // array-only). Two strings: [ s1 s2 ] CONCAT.
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("CONCAT").unwrap();
-    ctx.stack.push(ForthicValue::String("hello".to_string()));
-    ctx.stack.push(ForthicValue::String(" world".to_string()));
-    assert!(word.execute(&mut ctx).is_err());
-}
-
-#[test]
-fn test_concat_array() {
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("CONCAT").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::String("hello".to_string()),
-        ForthicValue::String(" ".to_string()),
-        ForthicValue::String("world".to_string()),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(
-        ctx.stack.pop(),
-        Some(ForthicValue::String("hello world".to_string()))
-    );
-}
 
 // Pattern Tests
 
@@ -290,13 +229,5 @@ fn test_join_and_concat_guiding_errors() {
     assert!(
         err2.to_string().contains("FLATTEN JOIN"),
         "got: {err2}"
-    );
-
-    // #67: CONCAT on a record hints MERGE
-    let mut interp3 = Interpreter::standard("UTC");
-    let err3 = interp3.run("{ .a 1 } CONCAT").unwrap_err();
-    assert!(
-        err3.to_string().contains("MERGE"),
-        "got: {err3}"
     );
 }

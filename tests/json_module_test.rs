@@ -316,37 +316,7 @@ fn test_from_json_invalid() {
 
 // Formatting Tests
 
-#[test]
-fn test_json_prettify() {
-    let module = JSONModule::new();
-    let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("JSON-PRETTIFY").unwrap();
-    ctx.stack
-        .push(ForthicValue::String("{\"a\":1,\"b\":2}".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    let result = ctx.stack.pop().unwrap();
-    if let ForthicValue::String(pretty) = result {
-        assert!(pretty.contains("  \"a\": 1"));
-        assert!(pretty.contains("  \"b\": 2"));
-        assert!(pretty.len() > "{\"a\":1,\"b\":2}".len()); // Should be longer due to formatting
-    } else {
-        panic!("Expected string");
-    }
-}
-
-#[test]
-fn test_json_prettify_empty() {
-    let module = JSONModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("JSON-PRETTIFY").unwrap();
-    ctx.stack.push(ForthicValue::String("".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::String("".to_string())));
-}
 
 // Round-trip Tests
 

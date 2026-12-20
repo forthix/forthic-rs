@@ -162,18 +162,6 @@ fn test_divide_by_zero() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Null));
 }
 
-#[test]
-fn test_mod() {
-    let module = MathModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("MOD").unwrap();
-    ctx.stack.push(ForthicValue::Int(10));
-    ctx.stack.push(ForthicValue::Int(3));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(1)));
-}
 
 // Aggregate Tests
 
@@ -254,22 +242,6 @@ fn test_min_two_values() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(3)));
 }
 
-#[test]
-fn test_mean() {
-    let module = MathModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("MEAN").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Int(2),
-        ForthicValue::Int(4),
-        ForthicValue::Int(6),
-        ForthicValue::Int(8),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(5)));
-}
 
 // Conversion Tests
 
@@ -347,26 +319,4 @@ fn test_abs_negative() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(5)));
 }
 
-#[test]
-fn test_floor() {
-    let module = MathModule::new();
-    let mut ctx = MockContext::new();
 
-    let word = module.module().find_word("FLOOR").unwrap();
-    ctx.stack.push(ForthicValue::Float(3.7));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(3)));
-}
-
-#[test]
-fn test_ceil() {
-    let module = MathModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("CEIL").unwrap();
-    ctx.stack.push(ForthicValue::Float(3.2));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(4)));
-}

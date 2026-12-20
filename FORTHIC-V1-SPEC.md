@@ -10,7 +10,7 @@
 1. **Kill synonym occlusion (one canonical verb per concept):** Eliminates competing near-synonyms (`REC@`/`JQ@`, `ANY?`/`ANY`, `LENGTH`/`COUNT`/`STR-LENGTH`, `IF`/`IF-RUN`/`WHEN`) so all models (frontier and open-weight) converge on the same words.
 2. **Resonant English verbs, uniform data-first order:** Plain English verbs over cryptic Forth/Perl punctuation (`!`, `@`, `~>`, `/N`), keeping the primary data/container consistently on the left.
 3. **Unix-pipe dataflow + inline dot-symbol variables:** Optimize for a 1-value left-to-right pipeline (`data  word1  word2`) with point-of-need dot-symbol bindings instead of `SWAP`/`OVER`/`ROT` stack gymnastics.
-4. **Keep high-leverage convenience words (`EXP-003`), cut metaprogramming bloat:** Keep words that prevent nested closures (`GROUP-BY`, `SORT-BY`, `MIN-BY`, `MAX-BY`, `UNIQUE-BY`, `PICK`, `OMIT`, `UNWRAP-OR`, `DEFAULT`); drop or gate dynamic escape hatches behind `meta` so static verification stays sound.
+4. **Collapse option-variants into `{ .opt val } ~>` (`WordOptions`), cut metaprogramming bloat:** Keep Deck 25 shapes (`GROUP-BY`, `INDEX-BY`, `JOIN-BY`, `MERGE-BY`, `GLUE`) and core clarity words (`PICK`, `OMIT`, `DEFAULT`), while collapsing option variants (`UNWRAP` `{ .default }`, `TO-JSON` `{ .pretty }`, `REPLACE` `{ .regex }`, `RE-MATCH` `{ .all }`, `TO-STRING` `{ .digits }`, `SORT` `{ .by .desc }`, `UNIQUE`/`MIN`/`MAX` `{ .by }`) onto `~>`; drop dynamic escape hatches so static verification stays sound.
 5. **Human-auditable crystallization:** Crystallized `.forthic` pipelines read like plain English at a glance for engineers who have never seen Forth.
 
 ---
@@ -40,7 +40,7 @@
   - **`DEL`** `( container path -- container )`
 
 ### Conversions & Naming Conventions
-- **Explicit `TO-` / `FROM-` verbs** instead of `>` / `<` punctuation (`TO-STRING` polymorphic, `TO-JSON`, `FROM-JSON`, `TO-INT`, `TO-FLOAT`, `TO-DATE`, `TO-TIME`, `DATE-TO-STRING`, `TIME-TO-STRING`).
+- **Explicit `TO-` / `FROM-` verbs** instead of `>` / `<` punctuation (`TO-STRING` polymorphic with `{ .digits n } ~>`, `TO-JSON` with `{ .pretty true } ~>`, `FROM-JSON`, `TO-INT`, `TO-FLOAT`, `TO-DATE`, `TO-DATETIME`).
 - **Predicates always end in `?`** (`HAS-KEY?`, `EMPTY?`, `ANY?`, `ALL?`, `CONTAINS?`, `OK?`, `ERROR?`, `STARTS-WITH?`, `ENDS-WITH?`, `RE-MATCH?`).
 
 ### Literals, Strings & LLM-Guiding Errors *(Adopted from `forthic-ts` v0.17–v0.25)*
@@ -48,8 +48,8 @@
 - **Strings & Escapes:** Triple-quoted strings (`'''...'''`, `"""..."""`) process the same escape whitelist as single-quoted strings, plus `\uXXXX` / `\UXXXXXXXX` Unicode escapes; use `r'...'` / `r"..."` for raw strings (regexes, paths). Drop legacy HTML `&lt;` / `&gt;` decoding in the tokenizer.
 - **LLM-Guiding Runtime Errors:**
   - `GET` on a list with a named field (e.g., `[ { .u 1 } ] ".u" GET`) throws a guiding error hinting `.[]` or `[0]` instead of silently returning `NULL`.
-  - `JOIN` rejects non-list-of-strings with a type hint (mentioning `CONCAT` when given a string).
-  - `STORE` validates variable names (catching reversed `.name "val" STORE` immediately with a one-line fix hint); `CONCAT` rejects records.
+  - `JOIN` rejects non-list-of-strings with a type hint.
+  - `STORE` validates variable names (catching reversed `.name "val" STORE` immediately with a one-line fix hint).
 - **Test Porting:** Port the corresponding `forthic-ts` unit tests (`#47`–`#51`, `#53`, `#55`, `#62`, `#64`, `#66`, `#67`) alongside these features on the `v1` branch.
 
 ---
@@ -57,23 +57,23 @@
 ## 3. Locked Standard Core Wordset (~85 Words, Pure `∅` Unless Noted)
 
 - **Core & Control Flow:**
-  `IF`, `WHEN`, `DEFAULT`, `TRY`, `OK?`, `ERROR?`, `UNWRAP`, `UNWRAP-OR`, `STORE`, `LOAD`, `DUP`, `DROP`, `SWAP`, `NULL`, `NOP`, `PRINT` *(cap: `write(stdout)`)*
+  `IF`, `WHEN`, `DEFAULT`, `TRY`, `OK?`, `ERROR?`, `UNWRAP` *(opt: `.default`)*, `STORE`, `LOAD`, `DUP`, `DROP`, `SWAP`, `NULL`, `~>`, `INTERPOLATE`, `PRINT` *(cap: `write(stdout)`)*
   *(Cut: `IF-RUN`, `DEFAULT-RUN`, `VARIABLES`, `!`, `@`, `USE-MODULES`, `MODULE`, `END-MODULE`, `APP-MODULE`, `CLOSURE`, `CLOSURE?`, `CLOSURE-CODE`, `>LITERAL`, `CODE>`, `>CODE`, `GENSYM`, `INTERPOLATE-CODE`. Arbitrary string `RUN` cut/gated behind `meta`.)*
 - **Boolean & Type Predicates:**
   `==`, `!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`, `NOT`, `ANY?`, `ALL?`, `CONTAINS?`, `EMPTY?`, `ARRAY?`, `RECORD?`, `STRING?`, `NUMBER?`, `NULL?`
 - **Collections & Deck 25 Data Shapes:**
   - *Polymorphic size:* `COUNT` *(arrays, strings, records — cuts `LENGTH`, `STR-LENGTH`)*
   - *Deck 25 shapes:* `FILTER` *(equalizer)*, `MAP` *(functor)*, `EACH` *(side-effecting loop)*, `ZIP` *(product)*, `GROUP-BY` *(fibers — accepts field name or block)*, `INDEX-BY` *(lossless 1-to-1 fiber / collision test, Deck 25.15)*, `JOIN-BY` *(pullback)*, `MERGE-BY` *(pushout)*, `GLUE` *(strict sheaf merge — errors on overlapping key disagreement, Deck 25.16)*, `REDUCE` *(algebra/rollup)*, `FLATTEN`
-  - *Convenience:* `FIRST`, `LAST`, `NTH`, `TAKE`, `SKIP`, `SLICE`, `SORT`, `SORT-BY`, `MIN-BY`, `MAX-BY`, `UNIQUE`, `UNIQUE-BY`, `FIND`, `REVERSE`, `APPEND`, `UNION`, `INTERSECTION`, `DIFFERENCE`
+  - *Convenience:* `FIRST`, `LAST`, `NTH`, `TAKE`, `SKIP`, `SLICE`, `SORT` *(opts: `.by`, `.desc`)*, `UNIQUE` *(opt: `.by`)*, `FIND`, `REVERSE`, `APPEND`, `UNION`, `INTERSECTION`, `DIFFERENCE`, `RANGE`
 - **Records & JSON:**
   `GET`, `SET`, `DEL`, `PICK`, `OMIT`, `KEYS`, `VALUES`, `HAS-KEY?`, `MERGE`, `TO-ENTRIES`, `FROM-ENTRIES`, `TO-JSON`, `FROM-JSON`
 - **Strings:**
-  `CONCAT`, `SPLIT`, `JOIN`, `LINES`, `UNLINES`, `TRIM`, `TRIM-PREFIX`, `TRIM-SUFFIX`, `LOWERCASE`, `UPPERCASE`, `STARTS-WITH?`, `ENDS-WITH?`, `REPLACE` *(literal)*, `RE-MATCH?`, `RE-MATCH`, `RE-MATCH-ALL`, `RE-REPLACE`, `INTERPOLATE`, `TO-STRING`
+  `SPLIT`, `JOIN`, `TRIM`, `LOWERCASE`, `UPPERCASE`, `STARTS-WITH?`, `ENDS-WITH?`, `REPLACE` *(opt: `.regex`)*, `RE-MATCH?`, `RE-MATCH` *(opt: `.all`)*, `TO-STRING` *(opt: `.digits`)*
   *(Cut: `GREP`, `GREP-V`, `SED`, `CUT`, `STRIP`, `/N`, `/T`)*
 - **Math:**
-  `+`, `-`, `*`, `/`, `MOD`, `SUM`, `MEAN`, `MIN`, `MAX`, `ROUND`, `FLOOR`, `CEIL`, `ABS`, `CLAMP`, `RANGE`, `FORMAT-FIXED`, `TO-INT`, `TO-FLOAT`
+  `+`, `-`, `*`, `/`, `SUM`, `MIN` *(opt: `.by`)*, `MAX` *(opt: `.by`)*, `ROUND`, `ABS`, `TO-INT`, `TO-FLOAT`
 - **Datetime:**
-  `TO-DATE`, `TO-TIME`, `DATE-TO-STRING`, `TIME-TO-STRING`, `ADD-DAYS`, `DAYS-BETWEEN`, `YEAR`, `MONTH`, `DAY-OF-WEEK`, `DAYS`, `HOURS`, `MINUTES`, `SECONDS`, `AGO`
+  `TODAY`, `NOW`, `TO-DATE`, `TO-DATETIME`, `ADD-DAYS`, `DAYS-BETWEEN`, `YEAR`, `MONTH`, `DAY-OF-WEEK`, `DAYS`, `HOURS`, `MINUTES`, `SECONDS`, `AGO`
 
 ---
 

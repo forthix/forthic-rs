@@ -31,6 +31,7 @@ fn run_err(code: &str) -> ForthicError {
     interp.run(code).unwrap_err()
 }
 
+#[allow(dead_code)]
 fn rec(entries: &[(&str, ForthicValue)]) -> ForthicValue {
     let map: IndexMap<String, ForthicValue> = entries
         .iter()
@@ -108,16 +109,6 @@ fn test_to_datetime_zoned_strings_are_instants() {
     assert_eq!(tz, "Asia/Tokyo");
 }
 
-#[test]
-fn test_at_builds_wall_clock_in_interpreter_tz() {
-    let result = run_tz("America/Los_Angeles", "'2024-01-15' TO-DATE '14:30' TO-TIME AT");
-    let (y, m, d, hh, mm, tz) = datetime_parts(&result);
-    assert_eq!((y, m, d, hh, mm), (2024, 1, 15, 14, 30));
-    assert_eq!(tz, "America/Los_Angeles");
-    // Falsy operands
-    assert_eq!(run("NULL '14:30' TO-TIME AT"), ForthicValue::Null);
-    assert_eq!(run("'2024-01-15' TO-DATE NULL AT"), ForthicValue::Null);
-}
 
 // ===== OR / AND: strictly two operands =====
 
@@ -134,53 +125,9 @@ fn test_or_and_reject_arrays_toward_any_all() {
 
 // ===== MEAN: polymorphic dispatch =====
 
-#[test]
-fn test_mean_numbers() {
-    assert_eq!(run("[ 2 4 6 ] MEAN"), ForthicValue::Int(4));
-    assert_eq!(run("[ 1 2 ] MEAN"), ForthicValue::Float(1.5));
-    // NULL elements are SKIPPED, not zero
-    assert_eq!(run("[ 2 NULL 4 ] MEAN"), ForthicValue::Int(3));
-    assert_eq!(run("[ NULL NULL ] MEAN"), ForthicValue::Int(0));
-}
 
-#[test]
-fn test_mean_edges() {
-    assert_eq!(run("NULL MEAN"), ForthicValue::Int(0), "falsy input is 0");
-    assert_eq!(run("[ ] MEAN"), ForthicValue::Int(0));
-    // Truthy non-array passes through as-is
-    assert_eq!(
-        run("'hello' MEAN"),
-        ForthicValue::String("hello".to_string())
-    );
-    // Single-element array: that element AS-IS (before null filtering)
-    assert_eq!(run("[ 'a' ] MEAN"), ForthicValue::String("a".to_string()));
-    assert_eq!(run("[ NULL ] MEAN"), ForthicValue::Null);
-}
 
-#[test]
-fn test_mean_strings_give_frequency_distribution() {
-    assert_eq!(
-        run("[ 'a' 'a' 'b' 'c' ] MEAN"),
-        rec(&[
-            ("a", ForthicValue::Float(0.5)),
-            ("b", ForthicValue::Float(0.25)),
-            ("c", ForthicValue::Float(0.25)),
-        ])
-    );
-}
 
-#[test]
-fn test_mean_records_give_field_wise_mean() {
-    let result = run("[ [ [ 'score' 10 ] [ 'grade' 'A' ] ] FROM-ENTRIES \
-           [ [ 'score' 20 ] [ 'grade' 'A' ] ] FROM-ENTRIES ] MEAN");
-    assert_eq!(
-        result,
-        rec(&[
-            ("score", ForthicValue::Int(15)),
-            ("grade", rec(&[("A", ForthicValue::Int(1))])),
-        ])
-    );
-}
 
 // ===== LOAD : read-only fetch, unknown variable errors =====
 

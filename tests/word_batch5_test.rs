@@ -18,6 +18,7 @@ fn run(code: &str) -> ForthicValue {
     interp.get_stack_mut().pop().unwrap()
 }
 
+#[allow(dead_code)]
 fn run_err(code: &str) -> forthic::errors::ForthicError {
     let mut interp = Interpreter::standard("UTC");
     interp.run(code).unwrap_err()
@@ -29,6 +30,7 @@ fn run_tz(tz: &str, code: &str) -> ForthicValue {
     interp.get_stack_mut().pop().unwrap()
 }
 
+#[allow(dead_code)]
 fn s(v: &str) -> ForthicValue {
     ForthicValue::String(v.to_string())
 }
@@ -44,111 +46,19 @@ fn time(h: u32, m: u32) -> ForthicValue {
 
 // ===== PRODUCT =====
 
-#[test]
-fn test_product() {
-    assert_eq!(run("[ 2 3 4 ] PRODUCT"), ForthicValue::Int(24));
-    assert_eq!(
-        run("[ ] PRODUCT"),
-        ForthicValue::Int(1),
-        "empty product is 1"
-    );
-    assert_eq!(run("[ 2 0.5 ] PRODUCT"), ForthicValue::Int(1));
-    // Deliberate ts asymmetry with SUM: null elements NULL the whole
-    // result (SUM skips), and non-array input is NULL (SUM says 0)
-    assert_eq!(run("[ 2 NULL 3 ] PRODUCT"), ForthicValue::Null);
-    assert_eq!(run("5 PRODUCT"), ForthicValue::Null);
-    assert_eq!(run("NULL PRODUCT"), ForthicValue::Null);
-    // Non-numeric elements: NULL (rs strictness; ts would JS-coerce)
-    assert_eq!(run("[ 2 'x' ] PRODUCT"), ForthicValue::Null);
-}
 
-#[test]
-fn test_product_does_not_saturate_to_int_max() {
-    // Whole-but-huge results stay Float — `as i64` saturation guard
-    let result = run("[ 1000000000000000000 100 ] PRODUCT");
-    assert_eq!(result, ForthicValue::Float(1e20));
-}
 
 // ===== SQRT =====
 
-#[test]
-fn test_sqrt() {
-    assert_eq!(run("16 SQRT"), ForthicValue::Int(4));
-    assert_eq!(run("NULL SQRT"), ForthicValue::Null);
-    match run("2 SQRT") {
-        ForthicValue::Float(f) => assert!((f - std::f64::consts::SQRT_2).abs() < 1e-9),
-        other => panic!("expected float, got {other:?}"),
-    }
-    // Negative input is NaN (JS Math.sqrt), not an error
-    match run("-1 SQRT") {
-        ForthicValue::Float(f) => assert!(f.is_nan()),
-        other => panic!("expected NaN, got {other:?}"),
-    }
-}
 
 // ===== CLAMP =====
 
-#[test]
-fn test_clamp() {
-    assert_eq!(run("5 0 10 CLAMP"), ForthicValue::Int(5));
-    assert_eq!(run("-5 0 10 CLAMP"), ForthicValue::Int(0));
-    assert_eq!(run("15 0 10 CLAMP"), ForthicValue::Int(10));
-    // Boundaries inclusive
-    assert_eq!(run("0 0 10 CLAMP"), ForthicValue::Int(0));
-    assert_eq!(run("10 0 10 CLAMP"), ForthicValue::Int(10));
-    // ts formula is max(min, min(max, value)): when min > max, MIN WINS
-    assert_eq!(run("5 10 0 CLAMP"), ForthicValue::Int(10));
-    // Any NULL operand nulls the result
-    assert_eq!(run("NULL 0 10 CLAMP"), ForthicValue::Null);
-    assert_eq!(run("5 NULL 10 CLAMP"), ForthicValue::Null);
-}
 
-#[test]
-fn test_clamp_propagates_nan_like_js() {
-    // JS Math.min/max propagate NaN; rust f64::min/max swallow it — pinned
-    let mut interp = Interpreter::standard("UTC");
-    interp.stack_push(ForthicValue::Float(f64::NAN));
-    interp.run("0 10 CLAMP").unwrap();
-    match interp.get_stack_mut().pop().unwrap() {
-        ForthicValue::Float(f) => assert!(f.is_nan()),
-        other => panic!("expected NaN, got {other:?}"),
-    }
-}
 
 // ===== FORMAT-FIXED =====
 
-#[test]
-fn test_format_fixed() {
-    assert_eq!(run("3.14159 2 FORMAT-FIXED"), s("3.14"));
-    assert_eq!(run("5 2 FORMAT-FIXED"), s("5.00"), "pads with zeros");
-    assert_eq!(run("3.7 0 FORMAT-FIXED"), s("4"), "digits 0 has no point");
-    assert_eq!(run("NULL 2 FORMAT-FIXED"), ForthicValue::Null);
-    // NULL digits means 0 (JS ToInteger)
-    assert_eq!(run("3.7 NULL FORMAT-FIXED"), s("4"));
-}
 
-#[test]
-fn test_format_fixed_rounds_half_away_from_zero() {
-    // JS toFixed semantics on exactly-representable ties; Rust's format!
-    // would give "0" and "2" (ties-to-even)
-    assert_eq!(run("0.5 0 FORMAT-FIXED"), s("1"));
-    assert_eq!(run("2.5 0 FORMAT-FIXED"), s("3"));
-    assert_eq!(run("-0.5 0 FORMAT-FIXED"), s("-1"));
-    // 1.005 is 1.00499... in binary — "1.00" in BOTH runtimes
-    assert_eq!(run("1.005 2 FORMAT-FIXED"), s("1.00"));
-}
 
-#[test]
-fn test_format_fixed_errors() {
-    // ts throws RangeError outside 0..=100 and TypeError on non-numbers —
-    // the one math word where wrong inputs THROW
-    let err = run_err("3.14 -1 FORMAT-FIXED");
-    assert!(err.to_string().contains("between 0 and 100"), "got: {err}");
-    let err = run_err("3.14 101 FORMAT-FIXED");
-    assert!(err.to_string().contains("between 0 and 100"), "got: {err}");
-    let err = run_err("'x' 2 FORMAT-FIXED");
-    assert!(err.to_string().contains("requires a number"), "got: {err}");
-}
 
 // ===== AM / PM =====
 

@@ -87,6 +87,23 @@ pub fn legacy_word_hint(name: &str) -> Option<&'static str> {
         ">FLOAT" => Some("use 'TO-FLOAT'"),
         ">DATE" => Some("use 'TO-DATE'"),
         ">TIME" => Some("use 'TO-TIME'"),
+        "UNWRAP-OR" => Some("use 'UNWRAP' with '{ .default val } ~>'"),
+        "JSON-PRETTIFY" => Some("use 'TO-JSON' with '{ .pretty true } ~>'"),
+        "RE-REPLACE" => Some("use 'REPLACE' with '{ .regex true } ~>'"),
+        "RE-MATCH-ALL" => Some("use 'RE-MATCH' with '{ .all true } ~>'"),
+        "FORMAT-FIXED" => Some("use 'TO-STRING' with '{ .digits n } ~>'"),
+        "SORT-BY" => Some("use 'SORT' with '{ .by field_or_block } ~>' (and optional '.desc true')"),
+        "UNIQUE-BY" => Some("use 'UNIQUE' with '{ .by field_or_block } ~>'"),
+        "MIN-BY" => Some("use 'MIN' with '{ .by field_or_block } ~>'"),
+        "MAX-BY" => Some("use 'MAX' with '{ .by field_or_block } ~>'"),
+        "CONCAT" => Some("use '\"\" JOIN'"),
+        "URL-ENCODE" | "URL-DECODE" | "SUBSTR" => {
+            Some("use 'REPLACE', 'SPLIT', or 'RE-MATCH'")
+        }
+        "MEAN" | "PRODUCT" | "SQRT" | "CLAMP" | "FLOOR" | "CEIL" | "MOD" => {
+            Some("compose using core math ('+', '-', '*', '/', 'SUM', 'MIN', 'MAX', 'ROUND', 'ABS', 'REDUCE')")
+        }
+        "TO-TIME" | "AT" => Some("use 'TO-DATE' or 'TO-DATETIME'"),
         "DATE>STR" | "DATE-TO-STRING" | "TIME>STR" | "TIME-TO-STRING" => {
             Some("use polymorphic 'TO-STRING'")
         }
