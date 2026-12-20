@@ -367,4 +367,40 @@ fn test_glue_list_type_mismatch_hints_join() {
         "expected GLUE List->Record hint mentioning JOIN, got: {:?}",
         report.violations
     );
+    assert!(
+        report
+            .summary
+            .contains("For joining strings use JOIN; GLUE merges two records."),
+        "expected summary to surface first violation hint, got: {}",
+        report.summary
+    );
+}
+
+#[test]
+fn test_if_underflow_hints_when_and_surfaces_in_summary() {
+    let interp = Interpreter::standard("UTC");
+    let policy = Policy::new();
+    let program = interp.compile(r#"TRUE ( "ok" ) IF"#).unwrap();
+    let report = verify(&program, &policy);
+    assert!(!report.ok);
+    assert!(
+        report.violations.iter().any(|v| {
+            matches!(
+                v,
+                VerifyViolation::StackUnderflow {
+                    word,
+                    expected: 3,
+                    available: 2,
+                    hint,
+                } if word == "IF" && hint.contains("WHEN: cond ( action ) WHEN")
+            )
+        }),
+        "expected IF 3/2 underflow hint suggesting WHEN, got: {:?}",
+        report.violations
+    );
+    assert!(
+        report.summary.contains("WHEN: cond ( action ) WHEN"),
+        "expected summary to surface IF->WHEN hint, got: {}",
+        report.summary
+    );
 }

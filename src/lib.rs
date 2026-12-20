@@ -41,7 +41,7 @@ pub use policy::{
 pub use sandbox::{enforce_capabilities, SandboxError, SandboxStatus};
 pub use tokenizer::{Token, TokenType, Tokenizer};
 pub use verify::{verify, Policy, VerifyReport, VerifyViolation};
-pub use vocab::{format_llm_vocab, format_trait_badges, format_word_line};
+pub use vocab::{format_llm_vocab, format_trait_badges, format_word_line, CORE_WORD_GROUPS};
 pub use word_options::WordOptions;
 
 // Re-export modules

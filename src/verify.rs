@@ -717,7 +717,15 @@ pub fn verify(program: &CompiledProgram, policy: &Policy) -> VerifyReport {
         format_verified_summary(&all_caps, &all_tags)
     } else {
         let first = violations[0].short_reason();
-        format!("BLOCKED: {} violation(s) — {first}", violations.len())
+        let hint = violations[0].hint();
+        if hint.is_empty() {
+            format!("BLOCKED: {} violation(s) — {first}", violations.len())
+        } else {
+            format!(
+                "BLOCKED: {} violation(s) — {first} (hint: {hint})",
+                violations.len()
+            )
+        }
     };
 
     VerifyReport {
@@ -838,15 +846,19 @@ fn check_stack_effects(words: &[Arc<dyn Word>], violations: &mut Vec<VerifyViola
             if known_depth && available < sig.inputs.len() {
                 let expected_desc: Vec<String> =
                     sig.inputs.iter().map(|t| format!("{t:?}")).collect();
+                let mut hint = format!(
+                    "Word '{name}' expects {} stack input(s) ({}), but only {available} value(s) are available.",
+                    sig.inputs.len(),
+                    expected_desc.join(", ")
+                );
+                if name == "IF" && sig.inputs.len() == 3 && available == 2 {
+                    hint.push_str(" For a 1-branch conditional use WHEN: cond ( action ) WHEN.");
+                }
                 violations.push(VerifyViolation::StackUnderflow {
                     word: name.to_string(),
                     expected: sig.inputs.len(),
                     available,
-                    hint: format!(
-                        "Word '{name}' expects {} stack input(s) ({}), but only {available} value(s) are available.",
-                        sig.inputs.len(),
-                        expected_desc.join(", ")
-                    ),
+                    hint,
                 });
                 // Pop whatever is available above the marker and continue
                 stack.truncate(marker_floor);

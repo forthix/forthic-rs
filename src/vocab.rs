@@ -10,6 +10,133 @@ use crate::policy::StackEffect;
 use crate::verify::format_capability;
 use std::collections::BTreeSet;
 
+/// Canonical operation/intent-based grouping of all Forthic v1.0 core words.
+///
+/// Shared by `docs/WORDS.md` (`examples/generate_docs.rs`) and `forthix_vocab`
+/// (`format_llm_vocab`) so documentation and LLM prompts use the exact same
+/// 8 sections with zero duplicates.
+pub const CORE_WORD_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Stack, Variables, Control & Errors",
+        &[
+            "DROP",
+            "DUP",
+            "SWAP",
+            "STORE",
+            "LOAD",
+            "NULL",
+            "DEFAULT",
+            "IF",
+            "WHEN",
+            "TRY",
+            "OK?",
+            "ERROR?",
+            "UNWRAP",
+            "FAIL",
+            "TYPE-OF",
+            "EMPTY?",
+            "INTERPOLATE",
+            "PRINT",
+            "~>",
+        ],
+    ),
+    (
+        "Lenses & Container Access (Arrays + Records)",
+        &[
+            "GET",
+            "SET",
+            "DEL",
+            "KEYS",
+            "VALUES",
+            "PICK",
+            "OMIT",
+            "TO-ENTRIES",
+            "FROM-ENTRIES",
+            "COUNT",
+            "CONTAINS?",
+        ],
+    ),
+    (
+        "Transform, Filter & Sequence",
+        &[
+            "MAP",
+            "FILTER",
+            "EACH",
+            "REDUCE",
+            "FIND",
+            "SORT",
+            "UNIQUE",
+            "FIRST",
+            "LAST",
+            "NTH",
+            "SLICE",
+            "TAKE",
+            "SKIP",
+            "REVERSE",
+            "APPEND",
+            "ZIP",
+            "FLATTEN",
+            "RANGE",
+            "DIFFERENCE",
+            "INTERSECTION",
+            "UNION",
+        ],
+    ),
+    (
+        "Deck 25 Shapes & Merging",
+        &["GROUP-BY", "INDEX-BY", "JOIN-BY", "MERGE-BY", "GLUE", "MERGE"],
+    ),
+    (
+        "Logic & Comparison",
+        &[
+            "==", "!=", "<", "<=", ">", ">=", "AND", "OR", "NOT", "ANY?", "ALL?", "TO-BOOL",
+        ],
+    ),
+    (
+        "Strings & JSON",
+        &[
+            "SPLIT",
+            "JOIN",
+            "REPLACE",
+            "LOWERCASE",
+            "UPPERCASE",
+            "TRIM",
+            "STARTS-WITH?",
+            "ENDS-WITH?",
+            "RE-MATCH?",
+            "RE-MATCH",
+            "TO-STRING",
+            "TO-JSON",
+            "FROM-JSON",
+        ],
+    ),
+    (
+        "Math & Numbers",
+        &[
+            "+", "-", "*", "/", "SUM", "MIN", "MAX", "ROUND", "ABS", "TO-INT", "TO-FLOAT",
+        ],
+    ),
+    (
+        "Date & Time",
+        &[
+            "TODAY",
+            "NOW",
+            "TO-DATE",
+            "TO-DATETIME",
+            "ADD-DAYS",
+            "DAYS-BETWEEN",
+            "DAYS",
+            "HOURS",
+            "MINUTES",
+            "SECONDS",
+            "AGO",
+            "YEAR",
+            "MONTH",
+            "DAY-OF-WEEK",
+        ],
+    ),
+];
+
 /// Collect compact trait badges for `word` **only when non-default**.
 ///
 /// Pure, lossless words without capabilities, inverses, or policy tags return
@@ -120,9 +247,11 @@ pub fn format_llm_vocab(interp: &Interpreter, allowed_modules: &BTreeSet<String>
     let mut out = String::from(
         "Forthic v1.0 (left-to-right concatenative dataflow). Return ONLY raw Forthic code.\n\
          Syntax: [ ... ] array | { .k v } record | ( ... ) static block | `val .x STORE` / `.x LOAD` | `{ .opt v } ~>` WordOptions\n\
-         Core: GET/SET/DEL (container path) | TO-JSON/FROM-JSON/TO-STRING/TO-INT/TO-FLOAT/TO-DATE/TO-DATETIME | COUNT | TYPE-OF | CONTAINS? | EMPTY?\n\
-         Shapes: FILTER MAP EACH REDUCE FIND SORT UNIQUE MIN MAX GROUP-BY INDEX-BY JOIN-BY MERGE-BY GLUE MERGE PICK OMIT | 14 DAYS AGO\n",
+         Core words by operation:\n",
     );
+    for (group_name, words) in CORE_WORD_GROUPS {
+        out.push_str(&format!("- {group_name}: {}\n", words.join(" ")));
+    }
 
     if let Some(pattern) = flow_pattern {
         out.push_str("\nHero 4-line flow pattern:\n");
@@ -179,5 +308,47 @@ mod tests {
             format_trait_badges(&print_word),
             vec!["cap: stdout".to_string()]
         );
+    }
+
+    #[test]
+    fn test_core_word_groups_cover_all_standard_words_without_duplicates() {
+        use crate::modules::standard::{
+            ArrayModule, BooleanModule, CoreModule, DateTimeModule, JSONModule, MathModule,
+            RecordModule, StringModule,
+        };
+
+        let mut actual = BTreeSet::new();
+        for module in [
+            CoreModule::new().module().clone(),
+            ArrayModule::new().module().clone(),
+            BooleanModule::new().module().clone(),
+            DateTimeModule::new().module().clone(),
+            JSONModule::new().module().clone(),
+            MathModule::new().module().clone(),
+            RecordModule::new().module().clone(),
+            StringModule::new().module().clone(),
+        ] {
+            for word in module.exportable_words() {
+                actual.insert(word.name().to_string());
+            }
+        }
+
+        let mut grouped = BTreeSet::new();
+        for (group, names) in CORE_WORD_GROUPS {
+            for name in *names {
+                assert!(
+                    grouped.insert((*name).to_string()),
+                    "duplicate word '{name}' in CORE_WORD_GROUPS (group '{group}')"
+                );
+            }
+        }
+
+        let missing: Vec<_> = actual.difference(&grouped).cloned().collect();
+        let extra: Vec<_> = grouped.difference(&actual).cloned().collect();
+        assert!(
+            missing.is_empty() && extra.is_empty(),
+            "CORE_WORD_GROUPS mismatch — missing: {missing:?}, extra: {extra:?}"
+        );
+        assert_eq!(CORE_WORD_GROUPS.len(), 8);
     }
 }

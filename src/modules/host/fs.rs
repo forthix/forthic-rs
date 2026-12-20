@@ -304,10 +304,10 @@ impl Word for FsWriteWord {
 
     fn lifting(&self) -> LiftingMeta {
         LiftingMeta::new(
-            "Write text content to an allowlisted path (skips disk write in dry_run mode)",
+            "Write text content to an allowlisted path (`content path fs.WRITE`, e.g. \"hello\" \"reports/out.md\" fs.WRITE; skips disk write in dry_run mode)",
         )
         .with_examples([
-            "\"# Release Notes\" \"reports/release-brief.md\" fs.WRITE",
+            "\"hello\" \"reports/out.md\" fs.WRITE",
             ".summary LOAD \"reports/briefing.md\" fs.WRITE",
         ])
         .with_flow_pattern(HERO_FLOW_PATTERN)

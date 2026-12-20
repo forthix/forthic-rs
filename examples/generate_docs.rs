@@ -7,24 +7,33 @@
 //! renders them. Undocumented words are listed explicitly so gaps stay
 //! visible instead of silently missing.
 
-use forthic::module::Module;
+use forthic::module::{Module, Word};
 use forthic::modules::standard::{
     ArrayModule, BooleanModule, CoreModule, DateTimeModule, JSONModule, MathModule, RecordModule,
     StringModule,
 };
-use forthic::vocab::format_trait_badges;
+use forthic::vocab::{format_trait_badges, CORE_WORD_GROUPS};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 fn main() {
-    let modules: Vec<(&str, Module)> = vec![
-        ("core", CoreModule::new().module().clone()),
-        ("array", ArrayModule::new().module().clone()),
-        ("boolean", BooleanModule::new().module().clone()),
-        ("datetime", DateTimeModule::new().module().clone()),
-        ("json", JSONModule::new().module().clone()),
-        ("math", MathModule::new().module().clone()),
-        ("record", RecordModule::new().module().clone()),
-        ("string", StringModule::new().module().clone()),
+    let modules: Vec<Module> = vec![
+        CoreModule::new().module().clone(),
+        ArrayModule::new().module().clone(),
+        BooleanModule::new().module().clone(),
+        DateTimeModule::new().module().clone(),
+        JSONModule::new().module().clone(),
+        MathModule::new().module().clone(),
+        RecordModule::new().module().clone(),
+        StringModule::new().module().clone(),
     ];
+
+    let mut word_map: BTreeMap<String, Arc<dyn Word>> = BTreeMap::new();
+    for module in &modules {
+        for word in module.exportable_words() {
+            word_map.insert(word.name().to_string(), word);
+        }
+    }
 
     let mut out = String::from(
         "# Forthic Words (rust runtime)\n\n\
@@ -33,10 +42,19 @@ fn main() {
     );
     let mut documented = 0;
     let mut undocumented_total = 0;
+    let mut seen: BTreeSet<String> = BTreeSet::new();
 
-    for (name, module) in &modules {
-        out.push_str(&format!("\n## {name}\n\n"));
-        for word in module.exportable_words() {
+    for (group_name, word_names) in CORE_WORD_GROUPS {
+        out.push_str(&format!("\n## {group_name}\n\n"));
+        let mut undocumented: Vec<String> = Vec::new();
+        for &name in *word_names {
+            assert!(
+                seen.insert(name.to_string()),
+                "Duplicate word '{name}' in CORE_WORD_GROUPS"
+            );
+            let word = word_map
+                .get(name)
+                .unwrap_or_else(|| panic!("Word '{name}' in CORE_WORD_GROUPS not found in standard modules"));
             if let Some(doc) = word.doc() {
                 let badges = format_trait_badges(word.as_ref());
                 let badge_str = if badges.is_empty() {
@@ -54,18 +72,26 @@ fn main() {
                     badge_str
                 ));
                 documented += 1;
+            } else {
+                undocumented.push(word.name().to_string());
+                undocumented_total += 1;
             }
         }
-        let undocumented: Vec<String> = module
-            .exportable_words()
-            .iter()
-            .filter(|w| w.doc().is_none())
-            .map(|w| w.name().to_string())
-            .collect();
         if !undocumented.is_empty() {
-            undocumented_total += undocumented.len();
             out.push_str(&format!("\nUndocumented: {}\n", undocumented.join(", ")));
         }
+    }
+
+    let ungrouped: Vec<String> = word_map
+        .keys()
+        .filter(|name| !seen.contains(*name))
+        .cloned()
+        .collect();
+    if !ungrouped.is_empty() {
+        panic!(
+            "Standard words missing from CORE_WORD_GROUPS: {}",
+            ungrouped.join(", ")
+        );
     }
 
     std::fs::create_dir_all("docs").expect("create docs dir");
