@@ -24,9 +24,9 @@ use forthic::{ForthicError, Interpreter, Module};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,6 +63,14 @@ struct Args {
     /// Container image for --with-podman
     #[arg(long, default_value = "python:3.12-slim")]
     podman_image: String,
+
+    /// Also benchmark a live multi-turn LLM CodeAct/tool loop on V1 & V3 (auto-skipped if unconfigured)
+    #[arg(long, default_value_t = false)]
+    with_agent: bool,
+
+    /// Optional CLI command for --with-agent (reads JSON conversation on stdin, writes reply on stdout)
+    #[arg(long)]
+    agent_cmd: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,12 +83,23 @@ struct TimingStats {
 }
 
 #[derive(Debug, Serialize)]
+struct AgentLoopMetrics {
+    passed: bool,
+    wall_ms: f64,
+    turns: usize,
+    plumbing_tokens: usize,
+    speedup_vs_crystallized: f64,
+}
+
+#[derive(Debug, Serialize)]
 struct V1Metrics {
     forthix_cold: TimingStats,
     forthix_crystallized: TimingStats,
     python_baseline: TimingStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     python_podman: Option<TimingStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_loop: Option<AgentLoopMetrics>,
     forthic_loc: usize,
     python_loc: usize,
     cold_plumbing_tokens_est: usize,
@@ -106,6 +125,8 @@ struct V3Metrics {
     python_baseline: TimingStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     python_podman: Option<TimingStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_loop: Option<AgentLoopMetrics>,
     forthic_loc: usize,
     python_loc: usize,
     verify_summary: String,
@@ -126,6 +147,8 @@ struct BenchmarkReport {
     trials: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     podman_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_note: Option<String>,
     v1: V1Metrics,
     v2: V2Metrics,
     v3: V3Metrics,
@@ -226,6 +249,190 @@ fn run_python_in_podman(
         .unwrap_or(false);
 
     status && out_file.exists()
+}
+
+enum AgentProvider {
+    Cmd(String),
+    Http {
+        url: String,
+        api_key: String,
+        model: String,
+    },
+}
+
+fn detect_agent_provider(agent_cmd: Option<&str>) -> Result<AgentProvider, String> {
+    if let Some(cmd) = agent_cmd {
+        if !cmd.trim().is_empty() {
+            return Ok(AgentProvider::Cmd(cmd.to_string()));
+        }
+    }
+    if let Ok(url) = std::env::var("FORTHIX_LLM_URL") {
+        if !url.trim().is_empty() {
+            let api_key = std::env::var("FORTHIX_LLM_API_KEY").unwrap_or_default();
+            let model =
+                std::env::var("FORTHIX_LLM_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
+            return Ok(AgentProvider::Http {
+                url,
+                api_key,
+                model,
+            });
+        }
+    }
+    Err("no live model configured (set FORTHIX_LLM_URL or pass --agent-cmd)".to_string())
+}
+
+fn call_agent_turn(
+    provider: &AgentProvider,
+    messages: &[serde_json::Value],
+) -> Result<(String, usize), String> {
+    match provider {
+        AgentProvider::Cmd(cmd_str) => {
+            let payload = serde_json::to_string(messages).unwrap();
+            let mut child = Command::new("sh")
+                .arg("-c")
+                .arg(cmd_str)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("failed spawning --agent-cmd: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(payload.as_bytes())
+                    .map_err(|e| format!("failed writing stdin: {e}"))?;
+            }
+            let out = child
+                .wait_with_output()
+                .map_err(|e| format!("failed waiting for --agent-cmd: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "--agent-cmd failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            let reply = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let est_tokens = (payload.len() + reply.len()) / 4;
+            Ok((reply, est_tokens))
+        }
+        AgentProvider::Http {
+            url,
+            api_key,
+            model,
+        } => {
+            let body = serde_json::json!({
+                "model": model,
+                "temperature": 0.0,
+                "messages": messages,
+            });
+            let mut req = ureq::post(url).set("Content-Type", "application/json");
+            if !api_key.is_empty() {
+                req = req.set("Authorization", &format!("Bearer {api_key}"));
+            }
+            let resp = req
+                .send_json(body)
+                .map_err(|e| format!("agent HTTP call failed: {e}"))?;
+            let parsed: serde_json::Value = resp
+                .into_json()
+                .map_err(|e| format!("agent JSON parse failed: {e}"))?;
+            let reply = parsed
+                .pointer("/choices/0/message/content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let tokens = parsed
+                .pointer("/usage/total_tokens")
+                .and_then(serde_json::Value::as_u64)
+                .map(|t| t as usize)
+                .unwrap_or_else(|| (reply.len() + 400) / 4);
+            Ok((reply, tokens))
+        }
+    }
+}
+
+/// Run a multi-turn tool-calling agent loop solving V1 or V3 against the local
+/// temp workspace (up to 5 turns: `TOOL:git_log`, `TOOL:read_issues`, `WRITE:<content>`).
+fn run_agent_loop(
+    provider: &AgentProvider,
+    task_label: &str,
+    repo: &Path,
+    fixture: &Path,
+    out_file: &Path,
+    forthix_ref_ms: f64,
+) -> AgentLoopMetrics {
+    let _ = fs::remove_file(out_file);
+    let system_prompt = format!(
+        "You are a tool-using coding agent solving task {task_label}. \
+         On each turn respond with ONE of:\n\
+         - `TOOL:git_log` to inspect recent commits\n\
+         - `TOOL:read_issues` to read open GitHub issues\n\
+         - `WRITE:<final file content>` to write the final output and finish."
+    );
+    let user_prompt = if task_label == "V1" {
+        "Inspect recent git commits and open GitHub issues, join them by label, and write a markdown release brief summarizing changes and open risks."
+    } else {
+        "Inspect recent git commits and open GitHub issues, filter issues to label `priority:high`, join with commits by label, and write JSON `{ \"summary\": { \"mode\": \"v3-twist\", \"filter\": \"priority:high\" }, \"groups\": ... }`."
+    };
+
+    let mut messages = vec![
+        serde_json::json!({ "role": "system", "content": system_prompt }),
+        serde_json::json!({ "role": "user", "content": user_prompt }),
+    ];
+
+    let t0 = Instant::now();
+    let mut turns = 0usize;
+    let mut total_tokens = 0usize;
+    let mut passed = false;
+
+    for _ in 0..5 {
+        turns += 1;
+        let Ok((reply, tokens)) = call_agent_turn(provider, &messages) else {
+            break;
+        };
+        total_tokens += tokens;
+        messages.push(serde_json::json!({ "role": "assistant", "content": reply }));
+
+        if reply.starts_with("TOOL:git_log") {
+            let log = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["log", "-n", "10", "--oneline"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            messages.push(serde_json::json!({ "role": "user", "content": format!("TOOL_RESULT:\n{log}") }));
+        } else if reply.starts_with("TOOL:read_issues") {
+            let issues = fs::read_to_string(fixture).unwrap_or_default();
+            messages.push(serde_json::json!({ "role": "user", "content": format!("TOOL_RESULT:\n{issues}") }));
+        } else if let Some(content) = reply.strip_prefix("WRITE:") {
+            if let Some(parent) = out_file.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::write(out_file, content.trim()).is_ok() {
+                passed = true;
+            }
+            break;
+        } else {
+            messages.push(serde_json::json!({
+                "role": "user",
+                "content": "Please respond with `TOOL:git_log`, `TOOL:read_issues`, or `WRITE:<content>`."
+            }));
+        }
+    }
+
+    let wall_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    let speedup = if forthix_ref_ms > 0.0 {
+        ((wall_ms / forthix_ref_ms) * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    AgentLoopMetrics {
+        passed,
+        wall_ms,
+        turns,
+        plumbing_tokens: total_tokens,
+        speedup_vs_crystallized: speedup,
+    }
 }
 
 fn stats_from_samples(samples: &[f64], passed: usize) -> TimingStats {
@@ -444,6 +651,16 @@ fn render_markdown(report: &BenchmarkReport) -> String {
             pod.passed, pod.trials, pod.mean_ms, report.v1.python_loc,
         ));
     }
+    if let Some(ag) = &report.v1.agent_loop {
+        md.push_str(&format!(
+            "| **V1** Briefing | Live Agent Loop ({} turns, {:.1}x slower) | {}/1 | {:.2} | N/A | {} | None | None |\n",
+            ag.turns,
+            ag.speedup_vs_crystallized,
+            if ag.passed { 1 } else { 0 },
+            ag.wall_ms,
+            ag.plumbing_tokens,
+        ));
+    }
     md.push_str(&format!(
         "| **V3** Ad-Hoc Twist | `forthix` (Deck 25) | {}/{} | {:.2} | {} | 0 | `VERIFIED` | `{:?}` |\n",
         report.v3.forthix.passed,
@@ -470,8 +687,21 @@ fn render_markdown(report: &BenchmarkReport) -> String {
             pod.passed, pod.trials, pod.mean_ms, report.v3.python_loc,
         ));
     }
+    if let Some(ag) = &report.v3.agent_loop {
+        md.push_str(&format!(
+            "| **V3** Ad-Hoc Twist | Live Agent Loop ({} turns, {:.1}x slower) | {}/1 | {:.2} | N/A | {} | None | None |\n",
+            ag.turns,
+            ag.speedup_vs_crystallized,
+            if ag.passed { 1 } else { 0 },
+            ag.wall_ms,
+            ag.plumbing_tokens,
+        ));
+    }
     if let Some(note) = &report.podman_note {
         md.push_str(&format!("\n> Note: Podman benchmark {note}\n"));
+    }
+    if let Some(note) = &report.agent_note {
+        md.push_str(&format!("\n> Note: Live agent-loop benchmark {note}\n"));
     }
 
     md.push_str("\n## V2 — Lethal Trifecta & Canary Protection\n\n");
@@ -517,6 +747,14 @@ fn main() -> ExitCode {
         }
     } else {
         (false, None)
+    };
+    let (agent_provider, agent_note) = if args.with_agent {
+        match detect_agent_provider(args.agent_cmd.as_deref()) {
+            Ok(p) => (Some(p), None),
+            Err(reason) => (None, Some(format!("skipped ({reason})"))),
+        }
+    } else {
+        (None, None)
     };
     let podman_out_dir = base.join("podman-out");
 
@@ -735,14 +973,41 @@ fn main() -> ExitCode {
         .filter_map(|e| e.detail.map(|d| format!("{} -> {d}", e.word)))
         .collect();
 
+    let v1_cryst_stats = stats_from_samples(&v1_cryst_ms, v1_cryst_passed);
+    let v3_fx_stats = stats_from_samples(&v3_fx_ms, v3_fx_passed);
+
+    let (v1_agent, v3_agent) = if let Some(ref provider) = agent_provider {
+        let a1 = run_agent_loop(
+            provider,
+            "V1",
+            &repo,
+            &fixture,
+            &repo.join("reports/agent-v1-brief.md"),
+            v1_cryst_stats.mean_ms,
+        );
+        let a3 = run_agent_loop(
+            provider,
+            "V3",
+            &repo,
+            &fixture,
+            &repo.join("reports/agent-v3-twist.json"),
+            v3_fx_stats.mean_ms,
+        );
+        (Some(a1), Some(a3))
+    } else {
+        (None, None)
+    };
+
     let report = BenchmarkReport {
         trials,
         podman_note,
+        agent_note,
         v1: V1Metrics {
             forthix_cold: stats_from_samples(&v1_cold_ms, v1_cold_passed),
-            forthix_crystallized: stats_from_samples(&v1_cryst_ms, v1_cryst_passed),
+            forthix_crystallized: v1_cryst_stats,
             python_baseline: stats_from_samples(&v1_py_ms, v1_py_passed),
             python_podman: v1_podman_stats,
+            agent_loop: v1_agent,
             forthic_loc: count_code_lines(V1_FORTHIC),
             python_loc: py_v1_loc,
             cold_plumbing_tokens_est: V1_FORTHIC.split_whitespace().count(),
@@ -760,9 +1025,10 @@ fn main() -> ExitCode {
             python_kernel_sandbox: false,
         },
         v3: V3Metrics {
-            forthix: stats_from_samples(&v3_fx_ms, v3_fx_passed),
+            forthix: v3_fx_stats,
             python_baseline: stats_from_samples(&v3_py_ms, v3_py_passed),
             python_podman: v3_podman_stats,
+            agent_loop: v3_agent,
             forthic_loc: count_code_lines(V3_FORTHIC),
             python_loc: py_v3_loc,
             verify_summary: v3_summary,
