@@ -634,35 +634,8 @@ impl ArrayModule {
                 "( items:any block:block -- item:any )",
                 "Return the first item where predicate block returns truthy, or null if none (short-circuits)";
             "SORT" => Self::word_sort,
-                "( container:any[] -- sorted:any[] )",
-                "Natural ascending stable sort (null sorts last). For custom key sorting, use SORT-BY.";
-            "SORT-BY" => Self::word_sort_by,
-                "( items:any[] block:block -- sorted:any[] )",
-                "Sort items ascending (stable) by the key value produced by a ( ... ) block. For natural sort, use SORT.";
-            "MIN-BY" => Self::word_min_by,
-                "( items:any[] block:block -- item:any )",
-                "Return the item with the smallest value produced by block. Null on empty input.",
-                WordMetadata {
-                    properties: WordProperties::pure().with_lossy(true, Some("non-minimum elements dropped")),
-                    lifting: LiftingMeta::new("Find minimum item by key block"),
-                    ..WordMetadata::default()
-                };
-            "MAX-BY" => Self::word_max_by,
-                "( items:any[] block:block -- item:any )",
-                "Return the item with the largest value produced by block. Null on empty input.",
-                WordMetadata {
-                    properties: WordProperties::pure().with_lossy(true, Some("non-maximum elements dropped")),
-                    lifting: LiftingMeta::new("Find maximum item by key block"),
-                    ..WordMetadata::default()
-                };
-            "UNIQUE-BY" => Self::word_unique_by,
-                "( items:any[] block:block -- items:any[] )",
-                "Dedupe items by the key block produces (keeps first occurrence)",
-                WordMetadata {
-                    properties: WordProperties::pure().with_idempotent(true).with_lossy(true, Some("duplicate-key items dropped")),
-                    lifting: LiftingMeta::new("Deduplicate items by key block"),
-                    ..WordMetadata::default()
-                };
+                "( container:any[] [options:WordOptions] -- sorted:any[] )",
+                "Stable sort (ascending by default; null sorts last). Options: { .by field_or_block .desc true } ~>.";
         });
     }
 
@@ -897,32 +870,85 @@ impl ArrayModule {
         Ok(())
     }
 
+    fn project_by_opt(
+        context: &mut dyn InterpreterContext,
+        item: &ForthicValue,
+        by: &ForthicValue,
+    ) -> Result<ForthicValue, ForthicError> {
+        match by {
+            ForthicValue::String(field) | ForthicValue::DotSymbol(field) => match item {
+                ForthicValue::Record(rec) => {
+                    Ok(rec.get(field).cloned().unwrap_or(ForthicValue::Null))
+                }
+                _ => Ok(ForthicValue::Null),
+            },
+            ForthicValue::Block(block) => Self::run_on_item(context, None, item.clone(), block),
+            other => Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: format!(
+                    ".by option requires a field-name string or ( ... ) block, got {other:?}"
+                ),
+                location: None,
+                cause: None,
+            }),
+        }
+    }
+
     fn word_sort(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let options = Self::pop_options(context);
         let container = context.stack_pop()?;
-        let comparator = options.as_ref().and_then(|o| match o.get("comparator") {
-            Some(ForthicValue::Block(b)) => Some(b.clone()),
-            _ => None,
-        });
+        let desc = options
+            .as_ref()
+            .and_then(|o| o.get_bool("desc"))
+            .unwrap_or(false);
+        let by = options
+            .as_ref()
+            .and_then(|o| o.get("by").or_else(|| o.get("comparator")))
+            .cloned();
 
         let ForthicValue::Array(arr) = container else {
             context.stack_push(container);
             return Ok(());
         };
 
-        let sorted = match comparator {
+        let cmp_order = |ka: &ForthicValue, kb: &ForthicValue| {
+            // Keep NULL last regardless of asc/desc
+            match (ka, kb) {
+                (ForthicValue::Null, ForthicValue::Null) => std::cmp::Ordering::Equal,
+                (ForthicValue::Null, _) => std::cmp::Ordering::Greater,
+                (_, ForthicValue::Null) => std::cmp::Ordering::Less,
+                _ => {
+                    let ord = Self::natural_cmp(ka, kb);
+                    if desc {
+                        ord.reverse()
+                    } else {
+                        ord
+                    }
+                }
+            }
+        };
+
+        let sorted = match by {
             None => {
                 let mut items = arr;
-                items.sort_by(Self::natural_cmp);
+                items.sort_by(cmp_order);
                 items
             }
-            Some(block) => Self::sort_by_key(context, arr, &block)?,
+            Some(by_spec) => {
+                let mut decorated = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let key = Self::project_by_opt(context, &item, &by_spec)?;
+                    decorated.push((key, item));
+                }
+                decorated.sort_by(|(ka, _), (kb, _)| cmp_order(ka, kb));
+                decorated.into_iter().map(|(_, item)| item).collect()
+            }
         };
         context.stack_push(ForthicValue::Array(sorted));
         Ok(())
     }
 
-    /// SORT-BY: ( items block -- sorted ) — ascending by block-produced key; stable.
+    #[allow(dead_code)]
     fn word_sort_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let block = Self::pop_block(context, "SORT-BY")?;
         let container = context.stack_pop()?;
@@ -953,10 +979,12 @@ impl ArrayModule {
     /// MIN-BY / MAX-BY: ( items forthic -- item|NULL ) — smallest/largest by
     /// code-produced key; ties keep the EARLIEST element; NULL for
     /// non-array or empty input. Runs the code on every element.
+    #[allow(dead_code)]
     fn word_min_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         Self::extreme_by(context, "MIN-BY", std::cmp::Ordering::Less)
     }
 
+    #[allow(dead_code)]
     fn word_max_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         Self::extreme_by(context, "MAX-BY", std::cmp::Ordering::Greater)
     }
@@ -992,6 +1020,7 @@ impl ArrayModule {
     /// UNIQUE-BY: ( items forthic -- items ) — dedupe by code-produced key
     /// (structural equality), keeping the FIRST occurrence, input order
     /// preserved. Non-arrays pass through.
+    #[allow(dead_code)]
     fn word_unique_by(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let forthic = Self::pop_code(context, "UNIQUE-BY")?;
         let container = context.stack_pop()?;
@@ -1700,8 +1729,8 @@ impl ArrayModule {
     fn register_filter_words(module: &mut Module) {
         register_words!(module, {
             "UNIQUE" => Self::word_unique,
-                "( array:any[] -- array:any[] )",
-                "Remove duplicates from array";
+                "( array:any[] [options:WordOptions] -- array:any[] )",
+                "Remove duplicates from array (keeps first occurrence). Options: { .by field_or_block } ~>.";
             "DIFFERENCE" => Self::word_difference,
                 "( lcontainer:any rcontainer:any -- result:any )",
                 "Set difference between two containers (record left: drop entries whose key is in the right)";
@@ -1715,7 +1744,9 @@ impl ArrayModule {
     }
 
     fn word_unique(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let options = Self::pop_options(context);
         let container = context.stack_pop()?;
+        let by = options.as_ref().and_then(|o| o.get("by")).cloned();
 
         let result = match container {
             ForthicValue::Array(arr) => {
@@ -1723,7 +1754,11 @@ impl ArrayModule {
                 let mut unique = Vec::new();
 
                 for item in arr {
-                    let key = Self::value_to_key(&item);
+                    let key_val = match &by {
+                        Some(by_spec) => Self::project_by_opt(context, &item, by_spec)?,
+                        None => item.clone(),
+                    };
+                    let key = Self::value_to_key(&key_val);
                     if seen.insert(key) {
                         unique.push(item);
                     }

@@ -54,13 +54,10 @@ impl MathModule {
                 "Subtract b from a";
             "*" => Self::word_times,
                 "( a:number b:number -- product:number )",
-                "Multiply two numbers. For arrays use PRODUCT.";
+                "Multiply two numbers.";
             "/" => Self::word_divide,
                 "( a:number b:number -- quotient:number )",
                 "Divide a by b (null on division by zero)";
-            "MOD" => Self::word_mod,
-                "( m:number n:number -- remainder:number )",
-                "Modulo operation (m % n)";
         });
     }
 
@@ -148,6 +145,7 @@ impl MathModule {
         }
     }
 
+    #[allow(dead_code)]
     fn word_mod(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let n = context.stack_pop()?;
         let m = context.stack_pop()?;
@@ -168,22 +166,100 @@ impl MathModule {
 
     fn register_aggregate_words(module: &mut Module) {
         register_words!(module, {
-            "PRODUCT" => Self::word_product,
-                "( numbers:number[] -- product:number )",
-                "Product of array of numbers (1 if empty). Null/non-numeric elements yield null.";
             "SUM" => Self::word_sum,
                 "( numbers:number[] -- sum:number )",
                 "Sum of an array of numbers (non-numeric elements are skipped; non-array input passes through)";
             "MAX" => Self::word_max,
-                "( numbers:number[] -- max:number )",
-                "Maximum of an array of numbers (null if empty/all non-numeric); two scalars compare directly";
+                "( items:any [options:WordOptions] -- max:any )",
+                "Maximum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the largest projected key.";
             "MIN" => Self::word_min,
-                "( numbers:number[] -- min:number )",
-                "Minimum of an array of numbers (null if empty/all non-numeric); two scalars compare directly";
-            "MEAN" => Self::word_mean,
-                "( items:any[] -- mean:any )",
-                "Polymorphic mean: numbers average; strings give a frequency record; records give field-wise means; nulls skipped";
+                "( items:any [options:WordOptions] -- min:any )",
+                "Minimum of an array of numbers (or two scalars). Options: { .by field_or_block } ~> returns the item with the smallest projected key.";
         });
+    }
+
+    fn pop_options(context: &mut dyn InterpreterContext) -> Option<crate::word_options::WordOptions> {
+        if matches!(context.stack_peek(), Some(ForthicValue::WordOptions(_))) {
+            if let Ok(ForthicValue::WordOptions(opts)) = context.stack_pop() {
+                return Some(opts);
+            }
+        }
+        None
+    }
+
+    fn project_by(
+        context: &mut dyn InterpreterContext,
+        item: &ForthicValue,
+        by: &ForthicValue,
+    ) -> Result<ForthicValue, ForthicError> {
+        match by {
+            ForthicValue::String(field) | ForthicValue::DotSymbol(field) => match item {
+                ForthicValue::Record(rec) => Ok(rec.get(field).cloned().unwrap_or(ForthicValue::Null)),
+                _ => Ok(ForthicValue::Null),
+            },
+            ForthicValue::Block(block) => {
+                context.stack_push(item.clone());
+                context.execute_block(block)?;
+                context.stack_pop()
+            }
+            other => Err(ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: format!(
+                    ".by option requires a field-name string or ( ... ) block, got {other:?}"
+                ),
+                location: None,
+                cause: None,
+            }),
+        }
+    }
+
+    fn compare_keys(a: &ForthicValue, b: &ForthicValue) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        if let (Some(na), Some(nb)) = (Self::to_number(a), Self::to_number(b)) {
+            return na.partial_cmp(&nb).unwrap_or(Ordering::Equal);
+        }
+        match (a, b) {
+            (ForthicValue::String(sa), ForthicValue::String(sb)) => sa.cmp(sb),
+            (ForthicValue::Bool(ba), ForthicValue::Bool(bb)) => ba.cmp(bb),
+            (ForthicValue::Date(da), ForthicValue::Date(db)) => da.cmp(db),
+            (ForthicValue::Time(ta), ForthicValue::Time(tb)) => ta.cmp(tb),
+            (ForthicValue::DateTime(da), ForthicValue::DateTime(db)) => da.cmp(db),
+            (ForthicValue::Null, ForthicValue::Null) => Ordering::Equal,
+            (ForthicValue::Null, _) => Ordering::Greater,
+            (_, ForthicValue::Null) => Ordering::Less,
+            _ => format!("{a:?}").cmp(&format!("{b:?}")),
+        }
+    }
+
+    fn extremum_by(
+        context: &mut dyn InterpreterContext,
+        arr: Vec<ForthicValue>,
+        by: &ForthicValue,
+        pick_max: bool,
+    ) -> Result<ForthicValue, ForthicError> {
+        use std::cmp::Ordering;
+        let mut best: Option<(ForthicValue, ForthicValue)> = None;
+        for item in arr {
+            let key = Self::project_by(context, &item, by)?;
+            if matches!(key, ForthicValue::Null) {
+                continue;
+            }
+            let replace = match &best {
+                None => true,
+                Some((_, best_key)) => {
+                    let ord = Self::compare_keys(&key, best_key);
+                    if pick_max {
+                        ord == Ordering::Greater
+                    } else {
+                        ord == Ordering::Less
+                    }
+                }
+            };
+            if replace {
+                best = Some((item, key));
+            }
+        }
+        Ok(best.map(|(item, _)| item).unwrap_or(ForthicValue::Null))
     }
 
     fn word_sum(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
@@ -204,10 +280,16 @@ impl MathModule {
     }
 
     fn word_max(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let opts = Self::pop_options(context);
         let b = context.stack_pop()?;
 
         // Case 1: Array on top of stack
         if let ForthicValue::Array(arr) = b {
+            if let Some(by) = opts.as_ref().and_then(|o| o.get("by")) {
+                let res = Self::extremum_by(context, arr, by, true)?;
+                context.stack_push(res);
+                return Ok(());
+            }
             if arr.is_empty() {
                 context.stack_push(ForthicValue::Null);
                 return Ok(());
@@ -239,10 +321,16 @@ impl MathModule {
     }
 
     fn word_min(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let opts = Self::pop_options(context);
         let b = context.stack_pop()?;
 
         // Case 1: Array on top of stack
         if let ForthicValue::Array(arr) = b {
+            if let Some(by) = opts.as_ref().and_then(|o| o.get("by")) {
+                let res = Self::extremum_by(context, arr, by, false)?;
+                context.stack_push(res);
+                return Ok(());
+            }
             if arr.is_empty() {
                 context.stack_push(ForthicValue::Null);
                 return Ok(());
@@ -281,6 +369,7 @@ impl MathModule {
     /// strings -> frequency-distribution record, records -> field-wise
     /// mean over the union of keys (numeric fields mean, string fields
     /// frequency, other fields dropped); anything else -> 0.
+    #[allow(dead_code)]
     fn word_mean(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
         context.stack_push(Self::mean_of(&val));
@@ -386,9 +475,6 @@ impl MathModule {
 
     fn register_conversion_words(module: &mut Module) {
         register_words!(module, {
-            "FORMAT-FIXED" => Self::word_format_fixed,
-                "( num:number digits:number -- result:string )",
-                "Format number with fixed decimal places";
             "TO-INT" => Self::word_to_int,
                 "( a:any -- int:number )",
                 "Convert to integer (returns length for arrays, 0 for null/unparseable input)";
@@ -464,21 +550,9 @@ impl MathModule {
 
     fn register_math_functions(module: &mut Module) {
         register_words!(module, {
-            "SQRT" => Self::word_sqrt,
-                "( n:number -- sqrt:number )",
-                "Square root (NaN for negative input, null for non-numeric)";
-            "CLAMP" => Self::word_clamp,
-                "( value:number min:number max:number -- clamped:number )",
-                "Constrain value to range [min, max] (min wins when min > max)";
             "ABS" => Self::word_abs,
                 "( n:number -- abs:number )",
                 "Absolute value";
-            "FLOOR" => Self::word_floor,
-                "( n:number -- floor:number )",
-                "Round down to integer";
-            "CEIL" => Self::word_ceil,
-                "( n:number -- ceil:number )",
-                "Round up to integer";
         });
     }
 
@@ -497,6 +571,7 @@ impl MathModule {
         }
     }
 
+    #[allow(dead_code)]
     fn word_floor(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -512,6 +587,7 @@ impl MathModule {
         }
     }
 
+    #[allow(dead_code)]
     fn word_ceil(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -530,6 +606,7 @@ impl MathModule {
     /// PRODUCT: ( array -- product ) — empty array is 1. Deliberate ts
     /// asymmetry with SUM: non-array input is NULL (SUM says 0), and a
     /// NULL/non-numeric element nulls the WHOLE result (SUM skips them).
+    #[allow(dead_code)]
     fn word_product(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
         let result = match val {
@@ -559,6 +636,7 @@ impl MathModule {
 
     /// SQRT: ( n -- sqrt ) — negative input is NaN (JS Math.sqrt), not an
     /// error; NULL/non-numeric is NULL
+    #[allow(dead_code)]
     fn word_sqrt(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
         let result = match Self::to_number(&val) {
@@ -572,6 +650,7 @@ impl MathModule {
     /// CLAMP: ( value min max -- clamped ) — exactly JS
     /// Math.max(min, Math.min(max, value)), so when min > max, MIN WINS
     /// (ts contract; don't "fix"). Any NULL operand is NULL.
+    #[allow(dead_code)]
     fn word_clamp(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let max = context.stack_pop()?;
         let min = context.stack_pop()?;
@@ -602,6 +681,7 @@ impl MathModule {
     /// RangeError); NULL digits means 0; NaN/Infinity format as "NaN" /
     /// "Infinity". ts's >=1e21 exponential-notation quirk is NOT
     /// reproduced — large values format in plain decimal (documented).
+    #[allow(dead_code)]
     fn word_format_fixed(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let digits_val = context.stack_pop()?;
         let num_val = context.stack_pop()?;

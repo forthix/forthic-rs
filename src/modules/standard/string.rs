@@ -50,19 +50,75 @@ impl StringModule {
     fn register_conversion_words(module: &mut Module) {
         register_words!(module, {
             "TO-STRING" => Self::word_to_str,
-                "( item:any -- string:string )",
-                "Convert item to string. Records render as JSON; arrays comma-join their stringified elements.";
-            "URL-ENCODE" => Self::word_url_encode,
-                "( str:string -- encoded:string )",
-                "Percent-encode a string for use in URLs";
-            "URL-DECODE" => Self::word_url_decode,
-                "( str:string -- decoded:string )",
-                "Decode a percent-encoded URL string";
+                "( item:any [options:WordOptions] -- string:string )",
+                "Convert item to string. Records render as JSON; arrays comma-join. Options: { .digits n } ~> formats numbers with fixed decimal places.";
         });
     }
 
+    fn pop_options(context: &mut dyn InterpreterContext) -> Option<crate::word_options::WordOptions> {
+        if matches!(context.stack_peek(), Some(ForthicValue::WordOptions(_))) {
+            if let Ok(ForthicValue::WordOptions(opts)) = context.stack_pop() {
+                return Some(opts);
+            }
+        }
+        None
+    }
+
     fn word_to_str(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let opts = Self::pop_options(context);
         let val = context.stack_pop()?;
+        if let Some(digits_val) = opts.as_ref().and_then(|o| o.get("digits")) {
+            if matches!(val, ForthicValue::Null) {
+                context.stack_push(ForthicValue::Null);
+                return Ok(());
+            }
+            let num = match &val {
+                ForthicValue::Int(i) => *i as f64,
+                ForthicValue::Float(f) => *f,
+                _ => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: "TO-STRING with .digits requires a number".to_string(),
+                        location: None,
+                        cause: None,
+                    });
+                }
+            };
+            let digits = match digits_val {
+                ForthicValue::Null => 0i64,
+                ForthicValue::Int(i) => *i,
+                ForthicValue::Float(f) if f.is_finite() => f.trunc() as i64,
+                _ => {
+                    return Err(ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: "TO-STRING .digits must be an integer between 0 and 100".to_string(),
+                        location: None,
+                        cause: None,
+                    });
+                }
+            };
+            if !(0..=100).contains(&digits) {
+                return Err(ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("TO-STRING .digits must be between 0 and 100, got {digits}"),
+                    location: None,
+                    cause: None,
+                });
+            }
+            let formatted = if num.is_nan() {
+                "NaN".to_string()
+            } else if num.is_infinite() {
+                if num.is_sign_positive() {
+                    "Infinity".to_string()
+                } else {
+                    "-Infinity".to_string()
+                }
+            } else {
+                format!("{:.prec$}", num, prec = digits as usize)
+            };
+            context.stack_push(ForthicValue::String(formatted));
+            return Ok(());
+        }
         context.stack_push(ForthicValue::String(Self::stringify(&val)));
         Ok(())
     }
@@ -106,6 +162,7 @@ impl StringModule {
         }
     }
 
+    #[allow(dead_code)]
     fn word_url_encode(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -121,6 +178,7 @@ impl StringModule {
         Ok(())
     }
 
+    #[allow(dead_code)]
     fn word_url_decode(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -214,9 +272,6 @@ impl StringModule {
             "JOIN" => Self::word_join,
                 "( strings:string[] sep:string -- result:string )",
                 "Join strings with separator (non-string elements are skipped)";
-            "CONCAT" => Self::word_concat,
-                "( strings:string[] -- result:string )",
-                "Concatenate an array of strings into one string. For two strings: write [s1 s2] CONCAT. For arrays of arrays, use FLATTEN.";
         });
     }
 
@@ -317,6 +372,7 @@ impl StringModule {
 
     /// CONCAT: ( strings[] -- str ) — one argument, always. Rejects records
     /// with a guiding MERGE hint (forthic-ts #67).
+    #[allow(dead_code)]
     fn word_concat(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -358,12 +414,7 @@ impl StringModule {
     // ===== Substrings & Affixes =====
 
     fn register_substring_words(module: &mut Module) {
-        // Indices are CHAR (code point) indices — the sanctioned
-        // divergence from ts's UTF-16 units (item 18)
         register_words!(module, {
-            "SUBSTR" => Self::word_substr,
-                "( str:string start:number end:number -- substring:string )",
-                "Substring of str from start (inclusive) to end (exclusive), by character (code point) index. Indices clamp like String.slice (negatives count from the end).";
             "STARTS-WITH?" => Self::word_starts_with_q,
                 "( str:string prefix:string -- bool:boolean )",
                 "Returns true if str begins with prefix";
@@ -381,14 +432,8 @@ impl StringModule {
                 "( str:string pattern:string -- bool:boolean )",
                 "Returns true if str matches the regex pattern. Predicate-only — does not return the match.";
             "RE-MATCH" => Self::word_re_match,
-                "( string:string pattern:string -- match:any )",
-                "Match string against regex pattern: array [full, group1, ...] with null for non-participating groups; null on no match or null input";
-            "RE-MATCH-ALL" => Self::word_re_match_all,
-                "( string:string pattern:string -- matches:any[] )",
-                "Find all regex matches in string (group 1 when it participated, else the full match)";
-            "RE-REPLACE" => Self::word_re_replace,
-                "( string:string pattern:string replace:string -- result:string )",
-                "Replace all regex matches of pattern with replace. For literal replacement use REPLACE.";
+                "( string:string pattern:string [options:WordOptions] -- match:any )",
+                "Match string against regex pattern: [full, g1, ...] or null on miss. Options: { .all true } ~> returns all matches as an array.";
         });
     }
 
@@ -486,6 +531,7 @@ impl StringModule {
         })
     }
 
+    #[allow(dead_code)]
     fn word_substr(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let end = Self::pop_int_default(context)?;
         let start = Self::pop_int_default(context)?;
@@ -601,6 +647,12 @@ impl StringModule {
     /// NULL input string — ts pushes false there, an implementation
     /// accident; both are falsy, one spelling is cleaner)
     fn word_re_match(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let all = Self::pop_options(context)
+            .and_then(|o| o.get_bool("all"))
+            .unwrap_or(false);
+        if all {
+            return Self::word_re_match_all(context);
+        }
         let result = match Self::pop_two_strings(context)? {
             Some((s, pattern)) => match Self::compile(&pattern)?.captures(&s) {
                 Some(caps) => ForthicValue::Array(
@@ -702,12 +754,18 @@ impl StringModule {
     fn register_pattern_words(module: &mut Module) {
         register_words!(module, {
             "REPLACE" => Self::word_replace,
-                "( string:string text:string replace:string -- result:string )",
-                "Replace all literal occurrences of text with replace. For regex matching use RE-REPLACE.";
+                "( string:string text:string replace:string [options:WordOptions] -- result:string )",
+                "Replace all occurrences of text with replace (literal by default). Options: { .regex true } ~> for regex replacement.";
         });
     }
 
     fn word_replace(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let is_regex = Self::pop_options(context)
+            .and_then(|o| o.get_bool("regex"))
+            .unwrap_or(false);
+        if is_regex {
+            return Self::word_re_replace(context);
+        }
         let replace = context.stack_pop()?;
         let text = context.stack_pop()?;
         let string = context.stack_pop()?;

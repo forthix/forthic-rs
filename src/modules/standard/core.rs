@@ -395,11 +395,8 @@ impl CoreModule {
                 "( outcome:record -- boolean:boolean )",
                 "True if outcome is an error record (structural: has an 'error' key)";
             "UNWRAP" => Self::word_unwrap,
-                "( outcome:record -- value:any )",
-                "Extract the ok value from a TRY outcome; re-raises for an error outcome (preserving message and error_type). ( CODE ) TRY UNWRAP is equivalent to CODE.";
-            "UNWRAP-OR" => Self::word_unwrap_or,
-                "( outcome:record default:any -- value:any )",
-                "Extract the ok value from a TRY outcome, or default if it is an error outcome";
+                "( outcome:record [options:WordOptions] -- value:any )",
+                "Extract the ok value from a TRY outcome; re-raises on error unless { .default val } ~> is provided (null is a valid default).";
         });
     }
 
@@ -470,6 +467,14 @@ impl CoreModule {
     /// preserving message and error_type (like Rust, the concrete variant
     /// becomes a generic wrapper — Err(e).unwrap() panics with Debug of e)
     fn word_unwrap(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let opts = if matches!(context.stack_peek(), Some(ForthicValue::WordOptions(_))) {
+            match context.stack_pop()? {
+                ForthicValue::WordOptions(o) => Some(o),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let outcome = context.stack_pop()?;
         if let ForthicValue::Record(rec) = &outcome {
             if let Some(value) = rec.get("ok") {
@@ -477,6 +482,10 @@ impl CoreModule {
                 return Ok(());
             }
             if let Some(info) = rec.get("error") {
+                if let Some(default_val) = opts.as_ref().and_then(|o| o.get("default")) {
+                    context.stack_push(default_val.clone());
+                    return Ok(());
+                }
                 let (message, error_type) = match info {
                     ForthicValue::Record(info) => (
                         info.get("message")
@@ -506,8 +515,7 @@ impl CoreModule {
         })
     }
 
-    /// UNWRAP-OR: ( outcome default -- value ) — ok wins even when the ok
-    /// value is NULL (failure is not nullness)
+    #[allow(dead_code)]
     fn word_unwrap_or(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let default_value = context.stack_pop()?;
         let outcome = context.stack_pop()?;

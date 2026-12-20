@@ -84,21 +84,16 @@ impl DateTimeModule {
 
     fn register_conversion_to_words(module: &mut Module) {
         register_words!(module, {
-            "TO-TIME" => Self::word_to_time,
-                "( item:any -- time:Time )",
-                "Convert string or datetime to a time (null if unparseable)";
             "TO-DATE" => Self::word_to_date,
                 "( item:any -- date:Date )",
                 "Convert string or datetime to a date (null if unparseable; trailing-Z instants resolve in the interpreter timezone)";
             "TO-DATETIME" => Self::word_to_datetime,
                 "( item:any -- datetime:DateTime )",
                 "Convert string, epoch seconds, or date to a datetime in the interpreter timezone (null if unparseable)";
-            "AT" => Self::word_at,
-                "( date:Date time:Time -- datetime:DateTime )",
-                "Combine a date and a time into a datetime at that wall clock in the interpreter timezone";
         });
     }
 
+    #[allow(dead_code)]
     fn word_to_time(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let val = context.stack_pop()?;
 
@@ -233,6 +228,7 @@ impl DateTimeModule {
     /// timezone (ts contract; was UTC-hardcoded). A DateTime date operand
     /// contributes its own-timezone calendar date (ts duck-types on
     /// year/month/day).
+    #[allow(dead_code)]
     fn word_at(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let time = context.stack_pop()?;
         let date = context.stack_pop()?;

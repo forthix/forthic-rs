@@ -24,7 +24,6 @@ impl JSONModule {
 
         // Register all words
         Self::register_conversion_words(&mut module);
-        Self::register_formatting_words(&mut module);
 
         Self { module }
     }
@@ -44,8 +43,8 @@ impl JSONModule {
     fn register_conversion_words(module: &mut Module) {
         register_words!(module, {
             "TO-JSON" => Self::word_to_json,
-                "( object:any -- json:string )",
-                "Convert object to JSON string";
+                "( object:any [options:WordOptions] -- json:string )",
+                "Convert object to JSON string. Options: { .pretty true } ~> for indented output.";
             "FROM-JSON" => Self::word_from_json,
                 "( json:string -- object:any )",
                 "Parse JSON string to object (null for empty or invalid input)";
@@ -53,10 +52,22 @@ impl JSONModule {
     }
 
     fn word_to_json(context: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
+        let pretty = if matches!(context.stack_peek(), Some(ForthicValue::WordOptions(_))) {
+            match context.stack_pop()? {
+                ForthicValue::WordOptions(opts) => opts.get_bool("pretty").unwrap_or(false),
+                _ => false,
+            }
+        } else {
+            false
+        };
         let val = context.stack_pop()?;
 
         let json_val = Self::forthic_to_json(&val);
-        let json_str = serde_json::to_string(&json_val).unwrap_or_else(|_| "null".to_string());
+        let json_str = if pretty {
+            serde_json::to_string_pretty(&json_val).unwrap_or_else(|_| "null".to_string())
+        } else {
+            serde_json::to_string(&json_val).unwrap_or_else(|_| "null".to_string())
+        };
 
         context.stack_push(ForthicValue::String(json_str));
         Ok(())
@@ -85,6 +96,7 @@ impl JSONModule {
 
     // ===== Formatting Operations =====
 
+    #[allow(dead_code)]
     fn register_formatting_words(module: &mut Module) {
         register_words!(module, {
             "JSON-PRETTIFY" => Self::word_json_prettify,
