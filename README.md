@@ -1,12 +1,8 @@
-# Forthic Rust Runtime
+# Forthic Rust Runtime (`forthic-rs`) & `forthix` CLI
 
-A Rust implementation of the Forthic stack-based concatenative programming language.
+Canonical reference implementation of **Forthic v1.0** — a stack-based, concatenative dataflow language with static capability verification, Linux `Landlock` sandboxing, and the `forthix` CLI / MCP runner.
 
-## Overview
-
-Forthic is a stack-based, concatenative language designed for composable transformations. This is the official **Rust** runtime, sharing a cross-runtime contract with the [TypeScript reference implementation](https://github.com/forthix/forthic-ts): the same words, the same semantics, the same wire format — so Forthic programs and the systems that host them can move between runtimes.
-
-**[Learn more at forthix.com →](https://forthix.com)**
+Full language & architecture specification: [FORTHIC-V1-SPEC.md](./FORTHIC-V1-SPEC.md).
 
 ## Quick start
 
@@ -15,75 +11,78 @@ use forthic::prelude::*;
 
 fn main() -> Result<(), ForthicError> {
     let mut interp = Interpreter::standard("America/Los_Angeles");
-    interp.run("[ 1 2 3 4 5 ] '2 *' MAP SUM")?;
-    let result = interp.get_stack_mut().pop()?;
+    interp.run("[ 1 2 3 4 5 ] ( 2 * ) MAP SUM")?;
+    let result = interp.stack_pop()?;
     assert_eq!(result, ForthicValue::Int(30));
     Ok(())
 }
 ```
 
-The interpreter is deliberately **synchronous** — words execute on the calling thread with no async runtime required. Async lives only at transport edges (like the JSON-RPC server below), which wrap the interpreter in `spawn_blocking`.
+The core interpreter is deliberately **synchronous** — words execute on the calling thread with no async runtime required. Async lives only at optional transport edges (such as the `jsonrpc` feature).
 
-## Language highlights
+## Language highlights (Forthic v1.0)
 
-* **Words and modules**: `: NAME ... ;` definitions, `{module ... }` scoping, `USE-MODULES` imports (optionally prefixed)
-* **Records and JQ paths**: `[["k" "v"]] REC`, with data-driven path access — `record 'a.b[0]' JQ@` (paths are data, never interpolated source)
-* **Error handling as data** (Rust `Result` semantics): `'CODE' TRY` yields `{"ok": value}` or `{"error": {...}}`; `'CODE' TRY UNWRAP ≡ CODE`. Error-tolerant mapping via MAP's `.outcomes` option
-* **Injection-safe interpolation**: `"Hello ${name}!" INTERPOLATE` — holes are variable names only, never expressions, with read-only lookup
-* **Word options**: `[.with_key TRUE] ~> MAP`, `[.separator " | "] ~> PRINT`
+* **Three-delimiter grammar**: `[ ... ]` arrays, `{ .k v ... }` record literals, and `( ... )` statically compiled code blocks with automatic lexical `.vars` capture
+* **Lexical variables**: `value .name STORE` and `.name LOAD` (no declaration boilerplate)
+* **Unified path lenses**: `container path GET`, `container path value SET`, and `container path DEL` supporting dot/jq paths (`.users[].email`) and path arrays (`["a.b" 0 "name"]`)
+* **Explicit conversions & `?` predicates**: `TO-JSON` / `FROM-JSON`, `TO-STRING`, `TO-INT`, `TO-FLOAT`, `TO-DATE`, `DATE-TO-STRING`, polymorphic `COUNT`, and `?`-suffixed predicates (`EMPTY?`, `ANY?`, `ALL?`, `CONTAINS?`, `HAS-KEY?`, `OK?`, `ERROR?`)
+* **Categorical data shapes**: `FILTER`, `MAP`, `EACH`, `ZIP`, `GROUP-BY`, `INDEX-BY`, `JOIN-BY`, `MERGE-BY`, `GLUE`, `REDUCE`, `FLATTEN`
+* **Static capability verification & sandboxing**: compile-before-run (`Interpreter::compile`), `# requires:` headers with mandatory `module.WORD` prefixes, `verify(&program, &policy)` with lethal-trifecta checks, and Linux `Landlock` enforcement (`enforce_capabilities`)
+* **Error handling as data**: `( ... ) TRY` yields `{ .ok value }` or `{ .error { ... } }`; `UNWRAP` / `UNWRAP-OR`
+
+## `forthix` CLI & MCP server
+
+Enable the `cli` feature (which includes `sandbox` and SQLite FTS5 `crystallize`):
+
+```bash
+# Static pre-flight verification against a TOML policy
+cargo run --features cli --bin forthix -- verify workflow.forthic --policy policy.toml
+
+# Dry-run plan preview (0 disk mutations)
+cargo run --features cli --bin forthix -- plan workflow.forthic --policy policy.toml
+
+# Verify -> Linux Landlock -> Execute -> Per-Run Receipt (+ optional SQLite crystallization)
+cargo run --features cli --bin forthix -- run workflow.forthic --policy policy.toml \
+  --crystallize-db .forthix.sqlite --intent "Weekly release briefing"
+
+# Self-contained offline V1–V4 demo
+cargo run --features cli --bin forthix -- demo
+
+# Drop-in stdio JSON-RPC 2.0 MCP server (exposes forthix_vocab, forthix_verify, forthix_run)
+cargo run --features cli --bin forthix -- mcp --policy policy.toml
+```
+
+## Benchmarks & Eval Suite
+
+```bash
+# Reproducible offline V1–V4 benchmark harness (Forthic v1.0 vs. Python 3 baseline)
+cargo run --features cli --bin forthix-bench -- --trials 5
+
+# 10-task Forthic v1.0 eval suite (offline reference gate or --live Pass@1 / Pass@2)
+cargo run --features cli --bin forthix-eval -- --reference
+```
 
 ## Standard library modules
 
-* **core**: stack ops, variables, control flow, TRY family, INTERPOLATE/PRINT, USE-MODULES
-* **array**: MAP, SELECT, SORT, GROUP-BY, ZIP, and the rest of the higher-order vocabulary
-* **record**: REC, JQ@/JQ!/JQ-DEL, MERGE, PICK/OMIT, entry conversions
-* **string**: SPLIT/JOIN, substrings, regex (RE-MATCH etc.), shell-flavored text tools (GREP, SED, CUT, LINES)
-* **math**: arithmetic, aggregates (SUM, PRODUCT, MEAN), SQRT/CLAMP, FORMAT-FIXED
-* **boolean**: comparison, logic, membership
-* **datetime**: timezone-aware dates and times (via `chrono` / `chrono-tz`), date math, components
-* **json**: serialization and parsing (via `serde_json`)
+See [docs/WORDS.md](./docs/WORDS.md) for the generated word reference across `core`, `array`, `record`, `string`, `math`, `boolean`, `datetime`, and `json`.
 
 ## JSON-RPC server
 
-The `jsonrpc` cargo feature adds a hardened HTTP JSON-RPC 2.0 server compatible with the forthic-ts client:
+The optional `jsonrpc` cargo feature adds a hardened HTTP JSON-RPC 2.0 server:
 
 ```bash
 cargo run --features jsonrpc --bin forthic-jsonrpc -- --port 8765
 # forthic-jsonrpc [--port 8765] [--host 127.0.0.1] [--token SECRET]
 ```
 
-Defaults are conservative (loopback only). The server executes caller-supplied Forthic code — binding a non-loopback host without `--token` logs a security warning.
-
-## Cross-runtime notes
-
-Runtime behavior is aligned with forthic-ts, with a small set of documented, deliberate divergences:
-
-* **Host-native string units**: rs measures strings in Unicode code points; ts uses UTF-16 code units. They agree on all BMP text and diverge only on astral characters (`'🦀' STR-LENGTH` is 1 in rs, 2 in ts)
-* **Strict parsing**: no `parseInt`/`new Date()` leniency — malformed numbers and dates are errors or NULL, never guesses
-* **Insertion-order records**: records preserve insertion order (ts inherits JS integer-key hoisting)
-* **"null", never "undefined"**: rs has no `undefined`; ts's `UNDEFINED` word is a documented host-interop word that does not cross the wire
-
-See `plans/WORD-INVENTORY.md` for the word-by-word porting map and `plans/TS-PARITY-BACKLOG.md` for open parity items.
-
 ## Development
 
 ```bash
-make test          # cargo test --all-features
+cargo test --all-features
 cargo fmt --check
 cargo clippy --all-features --all-targets -- -D warnings
-
-# Cross-runtime smoke: drives this server with the real forthic-ts client
-# (needs a built forthic-ts checkout; FORTHIC_TS_DIR defaults to ../forthic-ts)
-make smoke-ts
 ```
 
 ## License
 
-BSD 2-Clause
-
-## Links
-
-* **[forthix.com](https://forthix.com)** — Learn about Forthic and Categorical Coding
-* **[Category Theory for Coders](https://forthix.com/blog/category-theory-for-the-rest-of-us-coders)** — Understand the foundations
-* [Forthic Language Specification](https://github.com/forthix/forthic)
-* [TypeScript Runtime](https://github.com/forthix/forthic-ts) (reference implementation)
+MIT
