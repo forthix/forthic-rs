@@ -30,7 +30,7 @@ fn s(v: &str) -> ForthicValue {
 }
 
 /// A record with deliberately non-alphabetical insertion order: z, a, m
-const ZAM: &str = "[ [ 'z' 1 ] [ 'a' 2 ] [ 'm' 3 ] ] REC";
+const ZAM: &str = "[ [ 'z' 1 ] [ 'a' 2 ] [ 'm' 3 ] ] FROM-ENTRIES";
 
 fn record_keys(value: &ForthicValue) -> Vec<String> {
     match value {
@@ -107,16 +107,6 @@ fn test_skip_on_record() {
     assert_eq!(record_keys(&unchanged), vec!["z", "a", "m"]);
 }
 
-#[test]
-fn test_take_last() {
-    assert_eq!(
-        run("[ 1 2 3 4 ] 2 TAKE-LAST"),
-        ForthicValue::Array(vec![int(3), int(4)])
-    );
-    let tail = run(&format!("{ZAM} 2 TAKE-LAST"));
-    assert_eq!(record_keys(&tail), vec!["a", "m"]);
-    assert_eq!(run("[ 1 2 ] 0 TAKE-LAST"), ForthicValue::Array(vec![]));
-}
 
 // ===== SLICE on records + span guard =====
 
@@ -164,11 +154,6 @@ fn test_delete_preserves_order_of_remaining_entries() {
 
 // ===== UNPACK on records =====
 
-#[test]
-fn test_unpack_record_pushes_values_in_insertion_order() {
-    let stack = run_all(&format!("{ZAM} UNPACK"));
-    assert_eq!(stack, vec![int(1), int(2), int(3)]);
-}
 
 // ===== DIFFERENCE / INTERSECTION =====
 
@@ -193,14 +178,14 @@ fn test_record_left_set_ops_behave_like_pick_and_omit() {
     let omitted = run(&format!("{ZAM} [ 'z' ] DIFFERENCE"));
     assert_eq!(record_keys(&omitted), vec!["a", "m"]);
     // Record right operand: membership by its keys
-    let picked2 = run(&format!("{ZAM} [ [ 'a' 99 ] ] REC INTERSECTION"));
+    let picked2 = run(&format!("{ZAM} [ [ 'a' 99 ] ] FROM-ENTRIES INTERSECTION"));
     assert_eq!(record_keys(&picked2), vec!["a"]);
 }
 
 #[test]
 fn test_array_left_record_right_uses_values() {
     // ts: array-left membership tests against Object.values(right)
-    let result = run("[ 1 2 3 ] [ [ 'x' 2 ] ] REC INTERSECTION");
+    let result = run("[ 1 2 3 ] [ [ 'x' 2 ] ] FROM-ENTRIES INTERSECTION");
     assert_eq!(result, ForthicValue::Array(vec![int(2)]));
 }
 
@@ -237,12 +222,12 @@ fn test_to_str_renders_records_as_json() {
     assert_eq!(run(&format!("{ZAM} TO-STRING")), s(r#"{"z":1,"a":2,"m":3}"#));
     // Record elements inside arrays render as JSON within the comma-join
     assert_eq!(
-        run("[ [ [ 'a' 1 ] ] REC [ [ 'b' 2 ] ] REC ] TO-STRING"),
+        run("[ [ [ 'a' 1 ] ] FROM-ENTRIES [ [ 'b' 2 ] ] FROM-ENTRIES ] TO-STRING"),
         s(r#"{"a":1},{"b":2}"#)
     );
     // Temporal values inside records use their ISO forms (ts Temporal.toJSON)
     assert_eq!(
-        run("[ [ 'd' 2020-06-05 ] ] REC TO-STRING"),
+        run("[ [ 'd' 2020-06-05 ] ] FROM-ENTRIES TO-STRING"),
         s(r#"{"d":"2020-06-05"}"#)
     );
 }

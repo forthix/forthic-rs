@@ -43,7 +43,7 @@ fn test_map_with_definition_word() {
 
 #[test]
 fn test_map_over_record_preserves_keys_and_order() {
-    let result = run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC ( 10 * ) MAP");
+    let result = run("[ [ 'z' 1 ] [ 'a' 2 ] ] FROM-ENTRIES ( 10 * ) MAP");
     match result {
         ForthicValue::Record(rec) => {
             let entries: Vec<_> = rec.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -83,7 +83,7 @@ fn test_map_with_key_on_arrays_pushes_index() {
 
 #[test]
 fn test_map_with_key_on_records_pushes_key() {
-    let result = run("[ [ 'a' 1 ] ] REC ( DROP ) [ .with_key TRUE ] ~> MAP");
+    let result = run("[ [ 'a' 1 ] ] FROM-ENTRIES ( DROP ) [ .with_key TRUE ] ~> MAP");
     // DROP drops the value, leaving the key as the mapped result
     match result {
         ForthicValue::Record(rec) => {
@@ -115,7 +115,7 @@ fn test_map_depth_maps_scalar_leaves() {
 
 #[test]
 fn test_map_depth_descends_records_inside_arrays() {
-    let result = run("[ [ [ 'a' 1 ] ] REC ] ( 2 * ) [ .depth 1 ] ~> MAP");
+    let result = run("[ [ [ 'a' 1 ] ] FROM-ENTRIES ] ( 2 * ) [ .depth 1 ] ~> MAP");
     match result {
         ForthicValue::Array(items) => match &items[0] {
             ForthicValue::Record(rec) => {

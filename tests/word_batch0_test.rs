@@ -47,7 +47,7 @@ fn test_classic_identity_is_gone() {
     let mut interp = Interpreter::standard("UTC");
     assert!(interp.run("IDENTITY").is_err());
     interp.reset();
-    interp.run("NOP").unwrap(); // the canonical no-op remains
+    assert!(interp.run("NOP").is_err());
 }
 
 // ===== CONCAT (single contract) =====
@@ -119,7 +119,7 @@ fn test_flatten_depth_option_limits_descent() {
 
 #[test]
 fn test_flatten_records_to_tab_joined_key_paths() {
-    let result = run("[ [ 'a' [ [ 'b' 1 ] ] REC ] [ 'c' 2 ] ] REC FLATTEN");
+    let result = run("[ [ 'a' [ [ 'b' 1 ] ] FROM-ENTRIES ] [ 'c' 2 ] ] FROM-ENTRIES FLATTEN");
     match result {
         ForthicValue::Record(rec) => {
             assert_eq!(rec.get("a\tb"), Some(&ForthicValue::Int(1)));

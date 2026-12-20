@@ -186,18 +186,6 @@ fn test_not() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(false)));
 }
 
-#[test]
-fn test_xor() {
-    let module = BooleanModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("XOR").unwrap();
-    ctx.stack.push(ForthicValue::Bool(true));
-    ctx.stack.push(ForthicValue::Bool(false));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(true)));
-}
 
 // Membership Tests
 

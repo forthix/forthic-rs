@@ -37,6 +37,7 @@ fn date(y: i32, m: u32, d: u32) -> ForthicValue {
     ForthicValue::Date(NaiveDate::from_ymd_opt(y, m, d).unwrap())
 }
 
+#[allow(dead_code)]
 fn time(h: u32, m: u32) -> ForthicValue {
     ForthicValue::Time(NaiveTime::from_hms_opt(h, m, 0).unwrap())
 }
@@ -151,27 +152,8 @@ fn test_format_fixed_errors() {
 
 // ===== AM / PM =====
 
-#[test]
-fn test_am_forces_morning() {
-    assert_eq!(run("'14:30' TO-TIME AM"), time(2, 30));
-    assert_eq!(run("'12:00' TO-TIME AM"), time(0, 0), "noon -> midnight");
-    assert_eq!(run("'09:15' TO-TIME AM"), time(9, 15), "already morning");
-}
 
-#[test]
-fn test_pm_forces_afternoon() {
-    assert_eq!(run("'09:15' TO-TIME PM"), time(21, 15));
-    assert_eq!(run("'00:00' TO-TIME PM"), time(12, 0), "midnight -> noon");
-    assert_eq!(run("'14:30' TO-TIME PM"), time(14, 30), "already afternoon");
-}
 
-#[test]
-fn test_am_pm_pass_non_times_through_unchanged() {
-    // ts returns the input itself, NOT null
-    assert_eq!(run("NULL AM"), ForthicValue::Null);
-    assert_eq!(run("'not a time' PM"), s("not a time"));
-    assert_eq!(run("42 AM"), ForthicValue::Int(42));
-}
 
 // ===== DAYS-BETWEEN (replaces classic SUBTRACT-DATES) =====
 

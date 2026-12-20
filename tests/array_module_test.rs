@@ -456,21 +456,3 @@ fn test_range_reversed_is_empty() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Array(vec![])));
 }
 
-#[test]
-fn test_unpack() {
-    let module = ArrayModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("UNPACK").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Int(1),
-        ForthicValue::Int(2),
-        ForthicValue::Int(3),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.len(), 3);
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(3)));
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(2)));
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(1)));
-}

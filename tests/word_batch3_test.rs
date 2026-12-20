@@ -36,30 +36,30 @@ fn record_keys(value: &ForthicValue) -> Vec<String> {
 }
 
 /// users: [{name: alice, tags: [a b]}, {name: bob, tags: [c]}]
-const USERS: &str = "[ [ [ 'name' 'alice' ] [ 'tags' [ 'a' 'b' ] ] ] REC \
-                       [ [ 'name' 'bob' ] [ 'tags' [ 'c' ] ] ] REC ]";
+const USERS: &str = "[ [ [ 'name' 'alice' ] [ 'tags' [ 'a' 'b' ] ] ] FROM-ENTRIES \
+                       [ [ 'name' 'bob' ] [ 'tags' [ 'c' ] ] ] FROM-ENTRIES ]";
 
 // ===== GET =====
 
 #[test]
 fn test_get_string_paths() {
     assert_eq!(
-        run("[ [ 'a' [ [ 'b' 7 ] ] REC ] ] REC 'a.b' GET"),
+        run("[ [ 'a' [ [ 'b' 7 ] ] FROM-ENTRIES ] ] FROM-ENTRIES 'a.b' GET"),
         ForthicValue::Int(7)
     );
     assert_eq!(run(&format!("{USERS} '[0].name' GET")), s("alice"));
     assert_eq!(run("[ 10 20 30 ] '[-1]' GET"), ForthicValue::Int(30));
     // Quoted keys for names with dots/brackets
     assert_eq!(
-        run("[ [ 'a.b' 5 ] ] REC '[\"a.b\"]' GET"),
+        run("[ [ 'a.b' 5 ] ] FROM-ENTRIES '[\"a.b\"]' GET"),
         ForthicValue::Int(5)
     );
 }
 
 #[test]
 fn test_get_misses_are_null() {
-    assert_eq!(run("[ [ 'a' 1 ] ] REC 'zzz' GET"), ForthicValue::Null);
-    assert_eq!(run("[ [ 'a' 1 ] ] REC 'a.b.c' GET"), ForthicValue::Null);
+    assert_eq!(run("[ [ 'a' 1 ] ] FROM-ENTRIES 'zzz' GET"), ForthicValue::Null);
+    assert_eq!(run("[ [ 'a' 1 ] ] FROM-ENTRIES 'a.b.c' GET"), ForthicValue::Null);
     assert_eq!(run("[ 1 ] '[9]' GET"), ForthicValue::Null);
     assert_eq!(run("NULL 'a' GET"), ForthicValue::Null);
 }
@@ -107,7 +107,7 @@ fn test_get_record_index_uses_insertion_order() {
     // Documented divergence: ts indexes records by sorted keys; rs by
     // insertion order (z first here)
     assert_eq!(
-        run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC '[0]' GET"),
+        run("[ [ 'z' 1 ] [ 'a' 2 ] ] FROM-ENTRIES '[0]' GET"),
         ForthicValue::Int(1)
     );
 }
@@ -127,7 +127,7 @@ fn test_set_deep_with_autocreate() {
     let result = run("NULL 'a.b[0]' 42 SET");
     assert_eq!(run_code_on(&result, "'a.b' GET"), ints(&[42]));
     // Existing values untouched elsewhere
-    let result = run("[ [ 'keep' 1 ] ] REC 'new' 2 SET");
+    let result = run("[ [ 'keep' 1 ] ] FROM-ENTRIES 'new' 2 SET");
     assert_eq!(record_keys(&result), vec!["keep", "new"]);
 }
 
@@ -155,7 +155,7 @@ fn test_set_pads_arrays_with_null() {
 
 #[test]
 fn test_set_rejects_iterate_and_bad_shapes() {
-    let err = run_err("[ [ 'a' 1 ] ] REC 'a[]' 5 SET");
+    let err = run_err("[ [ 'a' 1 ] ] FROM-ENTRIES 'a[]' 5 SET");
     assert!(
         err.to_string().contains("[] iteration not supported"),
         "got: {err}"
@@ -175,15 +175,15 @@ fn test_set_empty_path_replaces_container() {
 
 #[test]
 fn test_del() {
-    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] REC 'a' DEL");
+    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] FROM-ENTRIES 'a' DEL");
     assert_eq!(record_keys(&result), vec!["b"]);
     // Array delete shifts left
     assert_eq!(run("[ 1 2 3 ] '[1]' DEL"), ints(&[1, 3]));
     // Missing paths: silent no-op
-    let result = run("[ [ 'a' 1 ] ] REC 'x.y.z' DEL");
+    let result = run("[ [ 'a' 1 ] ] FROM-ENTRIES 'x.y.z' DEL");
     assert_eq!(record_keys(&result), vec!["a"]);
     // Iterate rejected
-    let err = run_err("[ [ 'a' 1 ] ] REC '[]' DEL");
+    let err = run_err("[ [ 'a' 1 ] ] FROM-ENTRIES '[]' DEL");
     assert!(
         err.to_string().contains("not supported in delete"),
         "got: {err}"
@@ -194,7 +194,7 @@ fn test_del() {
 
 #[test]
 fn test_merge_shallow_rec2_wins() {
-    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] REC [ [ 'b' 20 ] [ 'c' 3 ] ] REC MERGE");
+    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] FROM-ENTRIES [ [ 'b' 20 ] [ 'c' 3 ] ] FROM-ENTRIES MERGE");
     assert_eq!(
         record_keys(&result),
         vec!["a", "b", "c"],
@@ -202,13 +202,13 @@ fn test_merge_shallow_rec2_wins() {
     );
     assert_eq!(run_code_on(&result, "'b' GET"), ForthicValue::Int(20));
     // Non-records coerce to empty
-    let result = run("NULL [ [ 'x' 1 ] ] REC MERGE");
+    let result = run("NULL [ [ 'x' 1 ] ] FROM-ENTRIES MERGE");
     assert_eq!(record_keys(&result), vec!["x"]);
 }
 
 #[test]
 fn test_pick_and_omit() {
-    let rec = "[ [ 'a' 1 ] [ 'b' 2 ] [ 'c' 3 ] ] REC";
+    let rec = "[ [ 'a' 1 ] [ 'b' 2 ] [ 'c' 3 ] ] FROM-ENTRIES";
     let picked = run(&format!("{rec} [ 'c' 'a' 'zzz' ] PICK"));
     assert_eq!(
         record_keys(&picked),
@@ -219,7 +219,7 @@ fn test_pick_and_omit() {
     assert_eq!(record_keys(&omitted), vec!["a", "c"]);
     // OMIT stringifies drop keys ([ 1 ] matches key "1" — ts's === Set
     // misses this; fixed by design)
-    let omitted = run("[ [ '1' 'x' ] [ 'b' 2 ] ] REC [ 1 ] OMIT");
+    let omitted = run("[ [ '1' 'x' ] [ 'b' 2 ] ] FROM-ENTRIES [ 1 ] OMIT");
     assert_eq!(record_keys(&omitted), vec!["b"]);
 }
 
@@ -228,11 +228,11 @@ fn test_pick_and_omit() {
 #[test]
 fn test_has_key_is_presence_not_nonnull() {
     assert_eq!(
-        run("[ [ 'a' NULL ] ] REC 'a' HAS-KEY?"),
+        run("[ [ 'a' NULL ] ] FROM-ENTRIES 'a' HAS-KEY?"),
         ForthicValue::Bool(true)
     );
     assert_eq!(
-        run("[ [ 'a' 1 ] ] REC 'z' HAS-KEY?"),
+        run("[ [ 'a' 1 ] ] FROM-ENTRIES 'z' HAS-KEY?"),
         ForthicValue::Bool(false)
     );
     assert_eq!(run("NULL 'a' HAS-KEY?"), ForthicValue::Bool(false));
@@ -240,7 +240,7 @@ fn test_has_key_is_presence_not_nonnull() {
 
 #[test]
 fn test_del_is_copy_on_write_flavor() {
-    let result = run("[ [ 'z' 1 ] [ 'a' 2 ] [ 'm' 3 ] ] REC 'z' DEL");
+    let result = run("[ [ 'z' 1 ] [ 'a' 2 ] [ 'm' 3 ] ] FROM-ENTRIES 'z' DEL");
     assert_eq!(
         record_keys(&result),
         vec!["a", "m"],
@@ -257,7 +257,7 @@ fn test_del_is_copy_on_write_flavor() {
 fn test_entries_round_trip_in_insertion_order() {
     // Documented divergence: ts sorts TO-ENTRIES by key; rs preserves
     // insertion order, making the round trip an identity
-    let entries = run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC TO-ENTRIES");
+    let entries = run("[ [ 'z' 1 ] [ 'a' 2 ] ] FROM-ENTRIES TO-ENTRIES");
     assert_eq!(
         entries,
         ForthicValue::Array(vec![
@@ -265,7 +265,7 @@ fn test_entries_round_trip_in_insertion_order() {
             ForthicValue::Array(vec![s("a"), ForthicValue::Int(2)]),
         ])
     );
-    let back = run("[ [ 'z' 1 ] [ 'a' 2 ] ] REC TO-ENTRIES FROM-ENTRIES");
+    let back = run("[ [ 'z' 1 ] [ 'a' 2 ] ] FROM-ENTRIES TO-ENTRIES FROM-ENTRIES");
     assert_eq!(record_keys(&back), vec!["z", "a"]);
 }
 

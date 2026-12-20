@@ -87,13 +87,34 @@ pub fn legacy_word_hint(name: &str) -> Option<&'static str> {
         ">FLOAT" => Some("use 'TO-FLOAT'"),
         ">DATE" => Some("use 'TO-DATE'"),
         ">TIME" => Some("use 'TO-TIME'"),
-        "DATE>STR" => Some("use 'DATE-TO-STRING'"),
-        "TIME>STR" => Some("use 'TIME-TO-STRING'"),
+        "DATE>STR" | "DATE-TO-STRING" | "TIME>STR" | "TIME-TO-STRING" => {
+            Some("use polymorphic 'TO-STRING'")
+        }
+        "DATE>INT" => Some("use 'TO-STRING' or 'YEAR'/'MONTH'"),
+        ">TIMESTAMP" => Some("use 'TO-STRING' for ISO timestamps"),
+        "TIMESTAMP>DATETIME" => Some("use 'TO-DATETIME' (accepts epoch seconds or ISO strings)"),
+        "AM" | "PM" => Some("use 12-hour time literals like 9:00 AM / 2:30 PM or 'TO-TIME'"),
+        "REC" => Some("use '{ .key value }' record literals or 'FROM-ENTRIES'"),
+        "BY-FIELD" | "INDEX" => Some("use 'INDEX-BY' (unique 1-to-1) or 'GROUP-BY' (multi-item fibers)"),
+        "SORT-U" => Some("use 'SORT UNIQUE'"),
+        "INVERT-KEYS" => Some("use 'TO-ENTRIES', 'MAP', and 'GROUP-BY'"),
+        "TAKE-LAST" => Some("use 'REVERSE n TAKE REVERSE' or 'SLICE'"),
+        "KEY-OF" => Some("use 'FIND' or 'HAS-KEY?'"),
+        "GROUPS-OF" | "NUMBERED" | "ZIP-WITH" | "MAP-AT" | "TIMES-RUN" | "UNPACK" => {
+            Some("compose using core shapes: 'MAP', 'FILTER', 'REDUCE', 'ZIP', 'RANGE', 'GET'/'SET'")
+        }
+        "LINES" => Some("use '\"\\n\" SPLIT'"),
+        "UNLINES" => Some("use '\"\\n\" JOIN'"),
+        "TRIM-PREFIX" | "TRIM-SUFFIX" => Some("use 'RE-REPLACE' or 'REPLACE'"),
+        "SPLICE" => Some("use 'SUBSTR' and 'CONCAT'"),
+        "ASCII" => Some("use 'RE-REPLACE'"),
+        "XOR" | "NAND" => Some("compose using 'AND', 'OR', 'NOT'"),
+        "PEEK!" | "STACK!" | "NOP" => Some("use 'PRINT' for output; debug halt words were removed in v1.0"),
         "STRIP" => Some("use 'TRIM'"),
         "GREP" | "GREP-V" | "SED" | "CUT" => {
             Some("use 'FILTER', 'RE-MATCH?', 'RE-REPLACE', or 'SPLIT'")
         }
-        "/N" | "/T" => Some("use string escapes '\\n' or '\\t' (or 'LINES'/'UNLINES')"),
+        "/N" | "/T" => Some("use string escapes '\\n' or '\\t'"),
         _ => None,
     }
 }

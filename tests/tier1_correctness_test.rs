@@ -123,11 +123,11 @@ fn test_record_equality_is_structural() {
     // rs has no reference identity, so records compare structurally
     // (arrays already did)
     assert_eq!(
-        run("[ [ 'a' 1 ] ] REC [ [ 'a' 1 ] ] REC =="),
+        run("[ [ 'a' 1 ] ] FROM-ENTRIES [ [ 'a' 1 ] ] FROM-ENTRIES =="),
         ForthicValue::Bool(true)
     );
     assert_eq!(
-        run("[ [ 'a' 1 ] ] REC [ [ 'a' 2 ] ] REC =="),
+        run("[ [ 'a' 1 ] ] FROM-ENTRIES [ [ 'a' 2 ] ] FROM-ENTRIES =="),
         ForthicValue::Bool(false)
     );
 }

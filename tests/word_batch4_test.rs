@@ -53,16 +53,6 @@ fn test_substr_js_slice_semantics() {
     assert_eq!(run("'a🦀b' 1 2 SUBSTR"), s("🦀"));
 }
 
-#[test]
-fn test_splice_replaces_a_char_range() {
-    assert_eq!(run("'hello' 1 3 'XY' SPLICE"), s("hXYlo"));
-    // NULL insert deletes the range
-    assert_eq!(run("'hello' 1 3 NULL SPLICE"), s("hlo"));
-    // Insert-at-point via an empty range
-    assert_eq!(run("'ab' 1 1 'X' SPLICE"), s("aXb"));
-    // Non-string inserts stringify
-    assert_eq!(run("'ab' 1 1 42 SPLICE"), s("a42b"));
-}
 
 // ===== STARTS-WITH? / ENDS-WITH? / TRIM-PREFIX / TRIM-SUFFIX =====
 
@@ -76,17 +66,6 @@ fn test_starts_and_ends_with() {
     assert_eq!(run("'x' NULL ENDS-WITH?"), b(false));
 }
 
-#[test]
-fn test_trim_prefix_and_suffix() {
-    assert_eq!(run("'foobar' 'foo' TRIM-PREFIX"), s("bar"));
-    assert_eq!(run("'foobar' 'zzz' TRIM-PREFIX"), s("foobar"));
-    assert_eq!(run("'foobar' 'bar' TRIM-SUFFIX"), s("foo"));
-    // Trims at most ONE occurrence
-    assert_eq!(run("'aaX' 'a' TRIM-PREFIX"), s("aX"));
-    // Empty/non-string prefix: unchanged (including non-string values)
-    assert_eq!(run("'foo' '' TRIM-PREFIX"), s("foo"));
-    assert_eq!(run("42 'x' TRIM-PREFIX"), ForthicValue::Int(42));
-}
 
 // ===== Regex words =====
 
@@ -154,23 +133,7 @@ fn test_invalid_regex_is_a_clean_error() {
 
 // ===== LINES / UNLINES =====
 
-#[test]
-fn test_lines_splits_on_newline_exactly() {
-    assert_eq!(run("'a\nb\nc' LINES"), strs(&["a", "b", "c"]));
-    // "" is one empty line (JS ''.split('\n') parity)
-    assert_eq!(run("'' LINES"), strs(&[""]));
-    // \r\n is NOT normalized — the \r stays on the line
-    assert_eq!(run("'a\r\nb' LINES"), strs(&["a\r", "b"]));
-    assert_eq!(run("NULL LINES"), ForthicValue::Array(vec![]));
-}
 
-#[test]
-fn test_unlines_joins_and_stringifies() {
-    assert_eq!(run("[ 'a' 'b' ] UNLINES"), s("a\nb"));
-    // NULL elements render empty; non-strings stringify
-    assert_eq!(run("[ 'a' NULL 42 ] UNLINES"), s("a\n\n42"));
-    assert_eq!(run("NULL UNLINES"), s(""));
-}
 
 // GREP / GREP-V / SED / CUT are cut in v1.0 (use FILTER, RE-MATCH?, RE-REPLACE, SPLIT).
 
@@ -227,7 +190,7 @@ fn test_interpolate_holes_are_names_not_expressions() {
 #[test]
 fn test_interpolate_containers_render_as_json() {
     assert_eq!(
-        run("[ [ 'a' 1 ] ] REC .rec STORE '${rec}' INTERPOLATE"),
+        run("[ [ 'a' 1 ] ] FROM-ENTRIES .rec STORE '${rec}' INTERPOLATE"),
         s(r#"{"a":1}"#)
     );
     // Arrays join with the separator option

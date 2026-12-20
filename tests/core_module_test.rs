@@ -159,18 +159,6 @@ fn test_invalid_variable_name() {
 
 // Control Flow Tests
 
-#[test]
-fn test_nop() {
-    let module = CoreModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("NOP").unwrap();
-    ctx.stack.push(ForthicValue::Int(5));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(ctx.stack.len(), 1);
-    assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(5)));
-}
 
 #[test]
 fn test_null() {
@@ -283,4 +271,42 @@ fn test_to_options_invalid() {
     word.execute(&mut ctx).unwrap();
 
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Null));
+}
+
+#[test]
+fn test_to_options_accepts_record_literal() {
+    let mut interp = forthic::Interpreter::standard("UTC");
+    interp
+        .run("{ .a 1 .b 2 } ( SWAP .k STORE 10 + ) { .with_key TRUE } ~> MAP")
+        .unwrap();
+    let result = interp.stack_pop().unwrap();
+    match result {
+        ForthicValue::Record(map) => {
+            assert_eq!(map.get("a"), Some(&ForthicValue::Int(11)));
+            assert_eq!(map.get("b"), Some(&ForthicValue::Int(12)));
+        }
+        other => panic!("expected Record, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_compile_time_hints_for_scrubbed_words() {
+    let interp = forthic::Interpreter::standard("UTC");
+    for (word, expected_substr) in [
+        ("REC", "FROM-ENTRIES"),
+        ("BY-FIELD", "INDEX-BY"),
+        ("SORT-U", "SORT UNIQUE"),
+        ("DATE>INT", "TO-STRING"),
+        (">TIMESTAMP", "TO-STRING"),
+        ("TIMESTAMP>DATETIME", "TO-DATETIME"),
+        ("LINES", "SPLIT"),
+        ("DATE-TO-STRING", "TO-STRING"),
+    ] {
+        let err = interp.compile(word).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected_substr),
+            "expected compile hint for '{word}' to mention '{expected_substr}', got: {msg}"
+        );
+    }
 }

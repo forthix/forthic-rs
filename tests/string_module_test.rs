@@ -173,21 +173,6 @@ fn test_strip() {
     );
 }
 
-#[test]
-fn test_ascii() {
-    let module = StringModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("ASCII").unwrap();
-    ctx.stack
-        .push(ForthicValue::String("hello\u{1F600}world".to_string()));
-    word.execute(&mut ctx).unwrap();
-
-    assert_eq!(
-        ctx.stack.pop(),
-        Some(ForthicValue::String("helloworld".to_string()))
-    );
-}
 
 // Split/Join Tests
 

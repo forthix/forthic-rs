@@ -55,18 +55,6 @@ fn datetime_parts(value: &ForthicValue) -> (i32, u32, u32, u32, u32, String) {
 
 // ===== TO-DATETIME / TIMESTAMP>DATETIME: interpreter timezone =====
 
-#[test]
-fn test_timestamps_resolve_in_interpreter_timezone() {
-    // The ts test-pinned instant: 1593895532 is 2020-07-04 13:45 in LA
-    // (20:45 UTC — a UTC-hardcoded runtime fails this)
-    let result = run_tz("America/Los_Angeles", "1593895532 TO-DATETIME");
-    let (y, m, d, hh, mm, tz) = datetime_parts(&result);
-    assert_eq!((y, m, d, hh, mm), (2020, 7, 4, 13, 45));
-    assert_eq!(tz, "America/Los_Angeles");
-
-    let result = run_tz("America/Los_Angeles", "1593895532 TIMESTAMP>DATETIME");
-    assert_eq!(datetime_parts(&result).3, 13);
-}
 
 #[test]
 fn test_to_datetime_input_breadth() {
@@ -126,18 +114,6 @@ fn test_at_builds_wall_clock_in_interpreter_tz() {
     let (y, m, d, hh, mm, tz) = datetime_parts(&result);
     assert_eq!((y, m, d, hh, mm), (2024, 1, 15, 14, 30));
     assert_eq!(tz, "America/Los_Angeles");
-    // Round trip through the timestamp words agrees with itself
-    let ts = run_tz(
-        "America/Los_Angeles",
-        "'2024-01-15' TO-DATE '14:30' TO-TIME AT >TIMESTAMP",
-    );
-    let back = {
-        let mut interp = Interpreter::standard("America/Los_Angeles");
-        interp.stack_push(ts);
-        interp.run("TIMESTAMP>DATETIME").unwrap();
-        interp.get_stack_mut().pop().unwrap()
-    };
-    assert_eq!(datetime_parts(&back).3, 14);
     // Falsy operands
     assert_eq!(run("NULL '14:30' TO-TIME AT"), ForthicValue::Null);
     assert_eq!(run("'2024-01-15' TO-DATE NULL AT"), ForthicValue::Null);
@@ -195,8 +171,8 @@ fn test_mean_strings_give_frequency_distribution() {
 
 #[test]
 fn test_mean_records_give_field_wise_mean() {
-    let result = run("[ [ [ 'score' 10 ] [ 'grade' 'A' ] ] REC \
-           [ [ 'score' 20 ] [ 'grade' 'A' ] ] REC ] MEAN");
+    let result = run("[ [ [ 'score' 10 ] [ 'grade' 'A' ] ] FROM-ENTRIES \
+           [ [ 'score' 20 ] [ 'grade' 'A' ] ] FROM-ENTRIES ] MEAN");
     assert_eq!(
         result,
         rec(&[

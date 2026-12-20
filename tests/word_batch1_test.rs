@@ -4,7 +4,6 @@
 // ForthicError is large; accepted trade-off (see lib.rs / backlog item 11)
 #![allow(clippy::result_large_err)]
 
-use forthic::errors::ForthicError;
 use forthic::interpreter::Interpreter;
 use forthic::literals::ForthicValue;
 
@@ -62,7 +61,7 @@ fn test_empty_q() {
     assert_eq!(run("NULL EMPTY?"), b(true));
     assert_eq!(run("'' EMPTY?"), b(true));
     assert_eq!(run("[ ] EMPTY?"), b(true));
-    assert_eq!(run("[ [ 'a' 1 ] ] REC 'a' DEL EMPTY?"), b(true));
+    assert_eq!(run("[ [ 'a' 1 ] ] FROM-ENTRIES 'a' DEL EMPTY?"), b(true));
     assert_eq!(run("'x' EMPTY?"), b(false));
     assert_eq!(run("[ 1 ] EMPTY?"), b(false));
     assert_eq!(run("0 EMPTY?"), b(false));
@@ -72,7 +71,7 @@ fn test_empty_q() {
 fn test_string_q_and_record_q() {
     assert_eq!(run("'x' STRING?"), b(true));
     assert_eq!(run("1 STRING?"), b(false));
-    assert_eq!(run("[ [ 'a' 1 ] ] REC RECORD?"), b(true));
+    assert_eq!(run("[ [ 'a' 1 ] ] FROM-ENTRIES RECORD?"), b(true));
     assert_eq!(run("[ 1 ] RECORD?"), b(false));
     assert_eq!(run("NULL RECORD?"), b(false));
 }
@@ -145,15 +144,3 @@ fn test_bool_empty_array_is_truthy_and_nan_is_falsy() {
 
 // ===== PEEK! / STACK! =====
 
-#[test]
-fn test_peek_and_stack_stop_intentionally() {
-    let mut interp = Interpreter::standard("UTC");
-    let err = interp.run("42 PEEK!").unwrap_err();
-    assert!(matches!(err, ForthicError::IntentionalStop { .. }));
-    // The stack survives — PEEK! only peeks
-    assert_eq!(interp.get_stack().items(), &[ForthicValue::Int(42)]);
-
-    let mut interp = Interpreter::standard("UTC");
-    let err = interp.run("1 2 STACK!").unwrap_err();
-    assert!(matches!(err, ForthicError::IntentionalStop { .. }));
-}

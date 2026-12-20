@@ -62,35 +62,6 @@ impl InterpreterContext for MockContext {
 
 // Core Tests
 
-#[test]
-fn test_rec() {
-    let module = RecordModule::new();
-    let mut ctx = MockContext::new();
-
-    let word = module.module().find_word("REC").unwrap();
-    ctx.stack.push(ForthicValue::Array(vec![
-        ForthicValue::Array(vec![
-            ForthicValue::String("name".to_string()),
-            ForthicValue::String("Alice".to_string()),
-        ]),
-        ForthicValue::Array(vec![
-            ForthicValue::String("age".to_string()),
-            ForthicValue::Int(30),
-        ]),
-    ]));
-    word.execute(&mut ctx).unwrap();
-
-    let result = ctx.stack.pop().unwrap();
-    if let ForthicValue::Record(rec) = result {
-        assert_eq!(
-            rec.get("name"),
-            Some(&ForthicValue::String("Alice".to_string()))
-        );
-        assert_eq!(rec.get("age"), Some(&ForthicValue::Int(30)));
-    } else {
-        panic!("Expected record");
-    }
-}
 
 #[test]
 fn test_get() {
@@ -175,43 +146,6 @@ fn test_relabel_is_cut() {
     assert!(module.module().find_word("RELABEL").is_none());
 }
 
-#[test]
-fn test_invert_keys() {
-    let module = RecordModule::new();
-    let mut ctx = MockContext::new();
-
-    let mut inner1 = IndexMap::new();
-    inner1.insert("a".to_string(), ForthicValue::Int(1));
-    inner1.insert("b".to_string(), ForthicValue::Int(2));
-
-    let mut inner2 = IndexMap::new();
-    inner2.insert("a".to_string(), ForthicValue::Int(3));
-    inner2.insert("b".to_string(), ForthicValue::Int(4));
-
-    let mut rec = IndexMap::new();
-    rec.insert("x".to_string(), ForthicValue::Record(inner1));
-    rec.insert("y".to_string(), ForthicValue::Record(inner2));
-
-    let word = module.module().find_word("INVERT-KEYS").unwrap();
-    ctx.stack.push(ForthicValue::Record(rec));
-    word.execute(&mut ctx).unwrap();
-
-    let result = ctx.stack.pop().unwrap();
-    if let ForthicValue::Record(inverted) = result {
-        // Should have keys "a" and "b" now at top level
-        assert!(inverted.contains_key("a"));
-        assert!(inverted.contains_key("b"));
-
-        if let Some(ForthicValue::Record(a_rec)) = inverted.get("a") {
-            assert_eq!(a_rec.get("x"), Some(&ForthicValue::Int(1)));
-            assert_eq!(a_rec.get("y"), Some(&ForthicValue::Int(3)));
-        } else {
-            panic!("Expected nested record for 'a'");
-        }
-    } else {
-        panic!("Expected record");
-    }
-}
 
 #[test]
 fn test_classic_rec_defaults_is_gone() {

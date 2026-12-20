@@ -49,7 +49,7 @@ fn rec_get<'a>(value: &'a ForthicValue, key: &str) -> &'a ForthicValue {
 fn test_filter_arrays_and_records() {
     assert_eq!(run("[ 1 2 3 4 ] ( 2 > ) FILTER"), ints(&[3, 4]));
     // Record in -> record out, insertion order kept
-    let result = run("[ [ 'z' 1 ] [ 'a' 5 ] [ 'm' 2 ] ] REC ( 2 > ) FILTER");
+    let result = run("[ [ 'z' 1 ] [ 'a' 5 ] [ 'm' 2 ] ] FROM-ENTRIES ( 2 > ) FILTER");
     assert_eq!(record_keys(&result), vec!["a"]);
 }
 
@@ -80,7 +80,7 @@ fn test_reduce() {
     assert_eq!(run("[ 1 2 3 4 ] 0 ( + ) REDUCE"), ForthicValue::Int(10));
     // Record reduces over values
     assert_eq!(
-        run("[ [ 'a' 2 ] [ 'b' 3 ] ] REC 1 ( * ) REDUCE"),
+        run("[ [ 'a' 2 ] [ 'b' 3 ] ] FROM-ENTRIES 1 ( * ) REDUCE"),
         ForthicValue::Int(6)
     );
     // Null container -> initial
@@ -146,7 +146,7 @@ fn test_sort_comparator_is_a_key_function() {
 
 #[test]
 fn test_sort_non_array_passes_through() {
-    let result = run("[ [ 'z' 1 ] ] REC SORT");
+    let result = run("[ [ 'z' 1 ] ] FROM-ENTRIES SORT");
     assert_eq!(record_keys(&result), vec!["z"]);
     assert_eq!(run("NULL SORT"), ForthicValue::Null);
 }
@@ -177,14 +177,6 @@ fn test_unique_by_keeps_first() {
     assert_eq!(run("[ 21 11 31 12 ] ( 10 MOD ) UNIQUE-BY"), ints(&[21, 12]));
 }
 
-#[test]
-fn test_sort_u() {
-    assert_eq!(run("[ 3 1 3 2 1 ] SORT-U"), ints(&[1, 2, 3]));
-    assert_eq!(
-        run("[ 'b' 'a' 'b' ] SORT-U"),
-        ForthicValue::Array(vec![s("a"), s("b")])
-    );
-}
 
 // ===== Grouping =====
 
@@ -212,132 +204,17 @@ fn test_group_by_field_with_multi_membership() {
     }
 }
 
-#[test]
-fn test_by_field_last_wins_and_skips_falsy() {
-    let code =
-        "[ [ [ 'id' 'k' ] [ 'v' 1 ] ] REC NULL [ [ 'id' 'k' ] [ 'v' 2 ] ] REC ] 'id' BY-FIELD";
-    let result = run(code);
-    assert_eq!(record_keys(&result), vec!["k"]);
-    assert_eq!(rec_get(rec_get(&result, "k"), "v"), &ForthicValue::Int(2));
-}
 
-#[test]
-fn test_groups_of() {
-    assert_eq!(
-        run("[ 1 2 3 4 5 ] 2 GROUPS-OF"),
-        ForthicValue::Array(vec![ints(&[1, 2]), ints(&[3, 4]), ints(&[5])])
-    );
-    // Records chunk into sub-records
-    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] [ 'c' 3 ] ] REC 2 GROUPS-OF");
-    match result {
-        ForthicValue::Array(groups) => {
-            assert_eq!(record_keys(&groups[0]), vec!["a", "b"]);
-            assert_eq!(record_keys(&groups[1]), vec!["c"]);
-        }
-        other => panic!("expected array of records, got {other:?}"),
-    }
-}
 
-#[test]
-fn test_groups_of_rejects_nonpositive() {
-    let mut interp = Interpreter::standard("UTC");
-    let err = interp.run("[ 1 ] 0 GROUPS-OF").unwrap_err();
-    assert!(err.to_string().contains("group size"), "got: {err}");
-}
 
-#[test]
-fn test_index_lowercases_and_multi_buckets() {
-    let result = run("[ 'Apple' 'Avocado' ] ( DROP [ 'A' 'FRUIT' ] ) INDEX");
-    assert_eq!(record_keys(&result), vec!["a", "fruit"]);
-    match rec_get(&result, "fruit") {
-        ForthicValue::Array(items) => assert_eq!(items.len(), 2),
-        other => panic!("expected array, got {other:?}"),
-    }
-}
 
-#[test]
-fn test_key_of_structural() {
-    assert_eq!(run("[ 'a' 'b' ] 'b' KEY-OF"), ForthicValue::Int(1));
-    assert_eq!(run("[ [ 'k' 'b' ] ] REC 'b' KEY-OF"), s("k"));
-    assert_eq!(run("[ 'a' ] 'z' KEY-OF"), ForthicValue::Null);
-    // Structural equality: a distinct-but-equal record matches (sanctioned
-    // deviation from ts ===, which could never match this)
-    assert_eq!(
-        run("[ [ [ 'a' 1 ] ] REC ] [ [ 'a' 1 ] ] REC KEY-OF"),
-        ForthicValue::Int(0)
-    );
-}
 
-#[test]
-fn test_numbered() {
-    assert_eq!(
-        run("[ 'a' 'b' ] NUMBERED"),
-        ForthicValue::Array(vec![
-            ForthicValue::Array(vec![ForthicValue::Int(0), s("a")]),
-            ForthicValue::Array(vec![ForthicValue::Int(1), s("b")]),
-        ])
-    );
-    // Non-arrays (including records) yield an EMPTY array
-    assert_eq!(run("NULL NUMBERED"), ForthicValue::Array(vec![]));
-}
 
 // ===== ZIP-WITH / TIMES-RUN / MAP-AT =====
 
-#[test]
-fn test_zip_with_arrays_pads_null() {
-    assert_eq!(run("[ 1 2 ] [ 10 20 ] ( + ) ZIP-WITH"), ints(&[11, 22]));
-    // c1 longer: missing c2 entries are NULL; use DEFAULT to absorb
-    assert_eq!(
-        run("[ 1 2 3 ] [ 10 ] ( 0 DEFAULT + ) ZIP-WITH"),
-        ints(&[11, 2, 3])
-    );
-}
 
-#[test]
-fn test_zip_with_records() {
-    let result = run("[ [ 'a' 1 ] ] REC [ [ 'a' 10 ] ] REC ( + ) ZIP-WITH");
-    assert_eq!(rec_get(&result, "a"), &ForthicValue::Int(11));
-}
 
-#[test]
-fn test_times_run() {
-    assert_eq!(run("1 3 ( 2 * ) TIMES-RUN"), ForthicValue::Int(8));
-    // Zero/negative and empty block are no-ops
-    assert_eq!(run("7 0 ( 2 * ) TIMES-RUN"), ForthicValue::Int(7));
-    assert_eq!(run("7 3 ( ) TIMES-RUN"), ForthicValue::Int(7));
-}
 
-#[test]
-fn test_map_at_single_key_and_path() {
-    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] REC 'a' ( 10 * ) MAP-AT");
-    assert_eq!(rec_get(&result, "a"), &ForthicValue::Int(10));
-    assert_eq!(
-        rec_get(&result, "b"),
-        &ForthicValue::Int(2),
-        "sibling untouched"
-    );
 
-    // Deep path through record + array
-    let result = run("[ [ 'xs' [ 1 2 3 ] ] ] REC [ 'xs' 1 ] ( 10 * ) MAP-AT");
-    assert_eq!(rec_get(&result, "xs"), &ints(&[1, 20, 3]));
-}
 
-#[test]
-fn test_map_at_misses_are_silent() {
-    // Missing key, out-of-range index, scalar mid-path: unchanged, no error
-    let result = run("[ [ 'a' 1 ] ] REC 'zzz' ( 10 * ) MAP-AT");
-    assert_eq!(rec_get(&result, "a"), &ForthicValue::Int(1));
-    assert_eq!(run("[ 1 2 ] 9 ( 10 * ) MAP-AT"), ints(&[1, 2]));
-    assert_eq!(run("NULL 'a' ( 10 * ) MAP-AT"), ForthicValue::Null);
-}
 
-#[test]
-fn test_map_at_empty_path_transforms_whole_container() {
-    assert_eq!(run("[ 1 2 ] [ ] ( COUNT ) MAP-AT"), ForthicValue::Int(2));
-}
-
-#[test]
-fn test_map_at_numeric_string_index() {
-    // ts Number(head) coercion: '1' works as an array index
-    assert_eq!(run("[ 1 2 3 ] '1' ( 10 * ) MAP-AT"), ints(&[1, 20, 3]));
-}
