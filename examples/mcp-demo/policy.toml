@@ -1,0 +1,12 @@
+# Drop-in Forthic v1.0 policy for `forthix mcp`
+# Scopes reads to the current workspace, writes strictly to `reports/`,
+# and network access strictly to `api.github.com`.
+
+modules = ["git", "github", "fs", "llm"]
+
+[capabilities]
+fs_read = ["."]
+fs_write = ["reports/"]
+net = ["api.github.com"]
+llm_ask = true
+process_exec = ["git"]

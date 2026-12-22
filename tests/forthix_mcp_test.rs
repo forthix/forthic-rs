@@ -16,6 +16,18 @@ fn forthix_bin() -> &'static str {
     env!("CARGO_BIN_EXE_forthix")
 }
 
+fn send_rpc(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    req: Value,
+) -> Value {
+    writeln!(stdin, "{req}").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).expect("valid JSON-RPC response")
+}
+
 fn setup_mcp_workspace() -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -108,18 +120,6 @@ fn test_forthix_mcp_stdio_end_to_end() {
 
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap());
-
-    fn send_rpc(
-        stdin: &mut ChildStdin,
-        stdout: &mut BufReader<ChildStdout>,
-        req: Value,
-    ) -> Value {
-        writeln!(stdin, "{req}").unwrap();
-        stdin.flush().unwrap();
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).expect("valid JSON-RPC response")
-    }
 
     // 1. initialize
     let init_resp = send_rpc(
@@ -278,6 +278,170 @@ fn test_forthix_mcp_stdio_end_to_end() {
     assert_eq!(replay_payload["ok"], true);
     assert_eq!(replay_payload["crystallized_hit"], true);
     assert_eq!(replay_payload["plumbing_tokens"], 0);
+
+    drop(stdin);
+    let status = child.wait().expect("wait for forthix mcp");
+    assert!(status.success());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_mcp_demo_policy_drop_in_full_session() {
+    // End-to-end proof using the checked-in `examples/mcp-demo/policy.toml`
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let demo_policy = manifest_dir.join("examples/mcp-demo/policy.toml");
+    assert!(
+        demo_policy.exists(),
+        "examples/mcp-demo/policy.toml must exist"
+    );
+
+    let (root, repo, _policy_path, fixture_path, db_path) = setup_mcp_workspace();
+
+    // Copy the drop-in policy into the temp workspace so `--repo .` matches `fs_read = ["."]`
+    let local_policy = repo.join("policy.toml");
+    fs::copy(&demo_policy, &local_policy).unwrap();
+
+    let mut child = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args([
+            "mcp",
+            "--policy",
+            "policy.toml",
+            "--repo",
+            ".",
+            "--fixture",
+            fixture_path.to_str().unwrap(),
+            "--crystallize-db",
+            db_path.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn forthix mcp with examples/mcp-demo/policy.toml");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    // 1. initialize
+    let init = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "mcp-demo-e2e", "version": "1.0" }
+            }
+        }),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "forthix");
+
+    // 2. tools/list
+    let list = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    );
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["forthix_vocab", "forthix_verify", "forthix_run"]);
+
+    // 3. forthix_vocab includes 6-line idioms header + 8 operation groups
+    let vocab = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "forthix_vocab", "arguments": {} }
+        }),
+    );
+    let vocab_payload: Value =
+        serde_json::from_str(vocab["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let prompt = vocab_payload["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Forthic Idioms (Not Python/JS):"));
+    assert!(prompt.contains("Deck 25 Shapes & Merging:"));
+
+    // 4. forthix_verify
+    let pipeline = r#"
+# requires: git, github, fs, llm
+14 DAYS AGO git.LOG                                    .commits STORE
+"forthic/forthic-rs" "open" github.ISSUES              .issues  STORE
+.commits LOAD .issues LOAD  .label JOIN-BY             .joined  STORE
+.joined LOAD "Draft release notes & highlight open risks" llm.ASK  "reports/release-brief.md" fs.WRITE
+"#;
+    let ver = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": { "name": "forthix_verify", "arguments": { "code": pipeline } }
+        }),
+    );
+    let ver_payload: Value =
+        serde_json::from_str(ver["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(ver_payload["ok"], true);
+    assert!(ver_payload["summary"].as_str().unwrap().starts_with("VERIFIED:"));
+
+    // 5. forthix_run (cold -> Per-Run Receipt + Landlock + crystallizes to SQLite)
+    let run1 = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "forthix_run",
+                "arguments": {
+                    "code": pipeline,
+                    "intent": "Weekly release notes and open risks"
+                }
+            }
+        }),
+    );
+    let run1_payload: Value =
+        serde_json::from_str(run1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(run1_payload["ok"], true);
+    assert_eq!(run1_payload["crystallized_hit"], false);
+    assert!(run1_payload["crystallized_id"].as_i64().is_some());
+    #[cfg(all(target_os = "linux", feature = "sandbox"))]
+    assert_eq!(run1_payload["sandbox"], "FullyEnforced");
+    assert!(repo.join("reports/release-brief.md").exists());
+
+    // 6. second forthix_run (replays from SQLite CrystallizeStore with 0 plumbing tokens)
+    let run2 = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "forthix_run",
+                "arguments": { "intent": "release notes open risks" }
+            }
+        }),
+    );
+    let run2_payload: Value =
+        serde_json::from_str(run2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(run2_payload["ok"], true);
+    assert_eq!(run2_payload["crystallized_hit"], true);
+    assert_eq!(run2_payload["plumbing_tokens"], 0);
+    #[cfg(all(target_os = "linux", feature = "sandbox"))]
+    assert_eq!(run2_payload["sandbox"], "FullyEnforced");
 
     drop(stdin);
     let status = child.wait().expect("wait for forthix mcp");
