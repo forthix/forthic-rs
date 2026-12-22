@@ -311,9 +311,129 @@ def run_python_script(script_path: Path, repo: Path, fixture_path: Path) -> tupl
     return proc.returncode == 0, ms, (proc.stderr or proc.stdout).strip()
 
 
+def fetch_forthix_vocab(
+    forthix_bin: Path, repo: Path, policy_path: Path, fixture_path: Path
+) -> str:
+    """Query the live `forthix mcp` server's `forthix_vocab` tool."""
+    init_req = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "demo1", "version": "1.0"},
+            },
+        }
+    )
+    vocab_req = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "forthix_vocab", "arguments": {}},
+        }
+    )
+    proc = subprocess.run(
+        [
+            str(forthix_bin),
+            "mcp",
+            "--policy",
+            str(policy_path),
+            "--repo",
+            str(repo),
+            "--fixture",
+            str(fixture_path),
+        ],
+        input=f"{init_req}\n{vocab_req}\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    resp = json.loads(lines[-1])
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    return str(payload["prompt"])
+
+
 def extract_python_block(raw: str) -> str:
     m = re.search(r"```(?:python|py)?\s*\n(.*?)```", raw, re.DOTALL | re.IGNORECASE)
     return m.group(1).strip() if m else raw.strip()
+
+
+def extract_forthic_block(raw: str) -> str:
+    m = re.search(r"```(?:forthic|forth)?\s*\n(.*?)```", raw, re.DOTALL | re.IGNORECASE)
+    return m.group(1).strip() if m else raw.strip()
+
+
+def run_live_forthic_agent(
+    cmd_str: str,
+    forthix_bin: Path,
+    repo: Path,
+    policy_path: Path,
+    fixture_path: Path,
+    db_path: Path,
+    intent: str,
+) -> dict[str, Any]:
+    """Run a bounded 2-turn live LLM Forthic generation & verify/repair loop."""
+    vocab = fetch_forthix_vocab(forthix_bin, repo, policy_path, fixture_path)
+    task_prompt = (
+        f"{vocab}\n\n"
+        "Task: Write a Forthic v1.0 pipeline (starting with `# requires: git, github, fs, llm`) that:\n"
+        "1. Reads `config/base.json` and `config/override.json` (JSON) and merges them strictly — "
+        "failing loudly if any overlapping key disagrees.\n"
+        "2. Collects git commits from the last 14 days.\n"
+        "3. Fetches open GitHub issues for `\"forthic/forthic-rs\"` (`\"open\"`), and indexes them uniquely by `.number` — "
+        "failing loudly if duplicate issue numbers exist.\n"
+        "4. Joins commits and issues by `.label`, summarizes the release audit & open risks with `llm.ASK`, "
+        "and writes the result to `\"reports/release-audit.md\"`.\n"
+        "Return ONLY the Forthic code inside a ```forthic fenced block with no explanation."
+    )
+    total_ms = 0.0
+    total_tokens = 0
+    turns = 0
+    code = ""
+    last_err = ""
+    ok = False
+    payload: dict[str, Any] = {}
+    script_path = repo.parent / "agent_release_audit.forthic"
+
+    for turn in range(1, 3):
+        turns = turn
+        if turn == 1:
+            full_prompt = task_prompt
+        else:
+            full_prompt = (
+                f"{task_prompt}\n\nPrevious attempt failed with:\n{last_err}\n"
+                "Return ONLY the corrected Forthic code inside a ```forthic fenced block with no explanation."
+            )
+        t0 = time.perf_counter()
+        proc = subprocess.run(cmd_str, shell=True, input=full_prompt, capture_output=True, text=True)
+        total_ms += (time.perf_counter() - t0) * 1000.0
+        total_tokens += est_tokens(full_prompt) + est_tokens(proc.stdout)
+        code = extract_forthic_block(proc.stdout)
+        script_path.write_text(code + "\n")
+
+        run_ok, run_ms, payload = run_forthix_case(
+            forthix_bin, repo, policy_path, fixture_path, script_path, db_path, intent
+        )
+        total_ms += run_ms
+        if run_ok and (repo / "reports/release-audit.md").exists():
+            ok = True
+            break
+        verify_summary = payload.get("verify", {}).get("summary")
+        last_err = verify_summary or payload.get("error") or payload.get("stderr") or "Missing reports/release-audit.md"
+
+    return {
+        "script_path": script_path,
+        "code": code,
+        "ok": ok,
+        "turns": turns,
+        "wall_ms": total_ms,
+        "plumbing_tokens": total_tokens,
+        "payload": payload,
+    }
 
 
 def run_live_python_agent(cmd_str: str, repo: Path, fixture_path: Path) -> dict[str, Any]:
@@ -375,34 +495,55 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="demo1-audit-") as tmp:
         root = Path(tmp)
         repo, policy_path, fixture_path = setup_workspace(root)
-        script_path = root / "release-audit.forthic"
-        script_path.write_text(FORTHIC_WORKFLOW)
         db_path = root / "crystallize.db"
         intent = "Draft release audit brief and highlight open risks"
 
-        # 1. Forthic cold run (verify + Landlock + execute + crystallize)
-        f_ok, f_cold_ms, f_cold = run_forthix_case(
-            forthix_bin, repo, policy_path, fixture_path, script_path, db_path, intent
-        )
-        assert f_ok and (repo / "reports/release-audit.md").exists(), f"Forthic cold run failed: {f_cold}"
+        # 1. Forthic cold run (reference or live LLM generation + verify + Landlock + crystallize)
+        if args.cmd:
+            f_agent = run_live_forthic_agent(
+                args.cmd, forthix_bin, repo, policy_path, fixture_path, db_path, intent
+            )
+            script_path = f_agent["script_path"]
+            f_code = f_agent["code"]
+            f_ok = f_agent["ok"]
+            f_cold_ms = f_agent["wall_ms"]
+            f_cold_turns = f_agent["turns"]
+            f_cold_tokens = f_agent["plumbing_tokens"]
+            f_cold = f_agent["payload"]
+            f_cold_label = "`forthix` (cold, live LLM)"
+        else:
+            script_path = root / "release-audit.forthic"
+            script_path.write_text(FORTHIC_WORKFLOW)
+            f_code = FORTHIC_WORKFLOW
+            f_ok, f_cold_ms, f_cold = run_forthix_case(
+                forthix_bin, repo, policy_path, fixture_path, script_path, db_path, intent
+            )
+            assert f_ok and (repo / "reports/release-audit.md").exists(), f"Forthic cold run failed: {f_cold}"
+            f_cold_turns = 1
+            f_cold_tokens = 0
+            f_cold_label = "`forthix` (cold)"
 
-        # 2. Forthic crystallized replay via MCP (0 plumbing tokens)
-        (repo / "reports/release-audit.md").unlink()
-        f_rep_ok, f_rep_ms, f_rep = run_mcp_replay(
-            forthix_bin, repo, policy_path, fixture_path, db_path, intent
-        )
-        assert f_rep_ok and (repo / "reports/release-audit.md").exists(), f"Forthic replay failed: {f_rep}"
+        # 2. Forthic crystallized replay via MCP (0 turns, 0 plumbing tokens)
+        if f_ok and (repo / "reports/release-audit.md").exists():
+            (repo / "reports/release-audit.md").unlink()
+            f_rep_ok, f_rep_ms, f_rep = run_mcp_replay(
+                forthix_bin, repo, policy_path, fixture_path, db_path, intent
+            )
+            if not args.cmd:
+                assert f_rep_ok and (repo / "reports/release-audit.md").exists(), f"Forthic replay failed: {f_rep}"
+        else:
+            f_rep_ok, f_rep_ms, f_rep = False, 0.0, {}
 
         # 3. Forthic adversarial checks: GLUE config conflict & INDEX-BY duplicate ID
         conflict_root = root / "f_conflict"
         c_repo, c_pol, c_fix = setup_workspace(conflict_root, conflict_config=True)
         f_glue_ok, _, _ = run_forthix_case(forthix_bin, c_repo, c_pol, c_fix, script_path)
-        f_glue_caught = not f_glue_ok
+        f_glue_caught = f_ok and (not f_glue_ok)
 
         dup_fix = root / "issues_dup.json"
         dup_fix.write_text(json.dumps(DUPLICATE_ISSUES, indent=2))
         f_dup_ok, _, _ = run_forthix_case(forthix_bin, repo, policy_path, dup_fix, script_path)
-        f_dup_caught = not f_dup_ok
+        f_dup_caught = f_ok and (not f_dup_ok)
 
         # 4. Python baseline (reference or live multi-turn agent loop)
         py_root = root / "py_happy"
@@ -438,18 +579,20 @@ def main() -> int:
     metrics = {
         "mode": "live" if args.cmd else "reference",
         "forthix_cold": {
+            "label": f_cold_label,
             "ok": f_ok,
-            "loc": count_loc(FORTHIC_WORKFLOW),
+            "loc": count_loc(f_code),
             "wall_ms": round(f_cold_ms, 2),
-            "turns": 1,
-            "plumbing_tokens": 0,
+            "turns": f_cold_turns,
+            "plumbing_tokens": f_cold_tokens,
             "glue_conflict_caught": f_glue_caught,
             "dup_id_caught": f_dup_caught,
             "sandbox": sandbox_status,
+            "code": f_code,
         },
         "forthix_crystallized": {
             "ok": f_rep_ok,
-            "loc": count_loc(FORTHIC_WORKFLOW),
+            "loc": count_loc(f_code),
             "wall_ms": round(f_rep_ms, 2),
             "turns": 0,
             "plumbing_tokens": int(f_rep.get("plumbing_tokens", 0)),
@@ -467,6 +610,7 @@ def main() -> int:
             "glue_conflict_caught": py_glue_caught,
             "dup_id_caught": py_dup_caught,
             "sandbox": "none (unsandboxed)",
+            "code": py_code,
         },
     }
 
@@ -479,7 +623,7 @@ def main() -> int:
             "| Runner | Happy | GLUE Conflict Caught | Dup ID Caught | LOC | Wall Time | Turns | Plumbing Tokens | Enforcement |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---|",
             f"| {py_label} | {'✓' if py_ok else '✗'} | {'✓' if py_glue_caught else '✗'} | {'✓' if py_dup_caught else '✗'} | {metrics['python']['loc']} | {metrics['python']['wall_ms']:.1f} ms | {py_turns} | {py_tokens} | none (hand-coded) |",
-            f"| `forthix` (cold) | {'✓' if f_ok else '✗'} | {'✓' if f_glue_caught else '✗'} | {'✓' if f_dup_caught else '✗'} | {metrics['forthix_cold']['loc']} | {metrics['forthix_cold']['wall_ms']:.1f} ms | 1 | 0 | pre-flight + Landlock ({sandbox_status}) |",
+            f"| {f_cold_label} | {'✓' if f_ok else '✗'} | {'✓' if f_glue_caught else '✗'} | {'✓' if f_dup_caught else '✗'} | {metrics['forthix_cold']['loc']} | {metrics['forthix_cold']['wall_ms']:.1f} ms | {f_cold_turns} | {f_cold_tokens} | pre-flight + Landlock ({sandbox_status}) |",
             f"| `forthix` (crystallized) | {'✓' if f_rep_ok else '✗'} | {'✓' if f_glue_caught else '✗'} | {'✓' if f_dup_caught else '✗'} | {metrics['forthix_crystallized']['loc']} | {metrics['forthix_crystallized']['wall_ms']:.1f} ms | 0 | 0 | pre-flight + Landlock ({metrics['forthix_crystallized']['sandbox']}) |",
             "",
         ]
