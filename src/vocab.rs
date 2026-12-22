@@ -250,7 +250,7 @@ pub fn format_llm_vocab(interp: &Interpreter, allowed_modules: &BTreeSet<String>
          \n\
          Forthic Idioms (Not Python/JS):\n\
          - Variables: `.name` is a symbol, NOT a variable read — always use `val .name STORE` and `.name LOAD`.\n\
-         - Strings: `+` is math-only; join strings with `[ \"a\" \"b\" ] \"\" JOIN` or `\"Hello ${name}\" INTERPOLATE` (only `${var}` from `.vars`, never expressions or `{...}`).\n\
+         - Strings: `+` is math-only; join strings with `[ \"a\" \"b\" ] \"\" JOIN` or `\"${dir}/file.txt\" INTERPOLATE` / `\"Hello ${name}\" INTERPOLATE` (only `${var}` from `.vars`, never expressions or `{...}`).\n\
          - Container-first: `GET`, `SET`, `DEL`, `CONTAINS?`, `PICK`, `OMIT` always take the container/haystack first.\n\
          - Conditionals: `IF` requires 3 args (`cond then else IF`); for 1-branch conditionals use `cond ( action ) WHEN`.\n\
          - Strict Deck 25 words: `GLUE` and `INDEX-BY` already fail loudly on key conflicts / duplicate IDs — no manual loops needed.\n\

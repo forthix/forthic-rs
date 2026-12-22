@@ -507,6 +507,7 @@ fn cmd_run(
 
     // Execute compile -> verify -> Landlock -> execute on a dedicated OS thread
     // so the main CLI thread remains unconfined for optional SQLite crystallization.
+    let started = std::time::Instant::now();
     let worker = std::thread::spawn(move || -> Result<(VerifyReport, SandboxStatus, usize, usize, Vec<TraceEvent>), (Option<VerifyReport>, String)> {
         let mut interp = build_interpreter(&repo_dir, fixture_owned.as_deref(), &policy_for_thread);
         let program = interp
@@ -572,6 +573,7 @@ fn cmd_run(
             ExitCode::from(1)
         }
         Ok((report, sandbox_status, steps, llm_calls, events)) => {
+            let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
             let mut crystallized_id = None;
             if let Some(db_path) = crystallize_db {
                 let intent_label = intent.map(ToString::to_string).unwrap_or_else(|| {
@@ -623,13 +625,16 @@ fn cmd_run(
                     Some(id) => format!("✓ (id={id})").green().bold().to_string(),
                     None => "—".dimmed().to_string(),
                 };
+                let llm_label = format!(
+                    "{llm_calls} {} · 0 plumbing tokens",
+                    if llm_calls == 1 { "call" } else { "calls" }
+                );
                 let mut rows = vec![
                     ("Status", "VERIFIED & EXECUTED ✓".green().bold().to_string()),
                     ("Capabilities", format_caps_list(&report.capabilities)),
                     ("Landlock", sandbox_label),
-                    ("Steps", steps.to_string()),
-                    ("LLM calls", llm_calls.to_string()),
-                    ("Plumbing", "0 tokens".to_string()),
+                    ("Duration", format!("{duration_ms:.1} ms")),
+                    ("LLM", llm_label),
                     ("Crystallized", cryst_label),
                 ];
                 for (idx, act) in actions.iter().enumerate() {
