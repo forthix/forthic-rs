@@ -64,3 +64,8 @@ Forthic is a left-to-right, concatenative dataflow language (`data  word1  word2
 .commits LOAD .issues LOAD  "label" JOIN-BY            .joined  STORE
 .joined LOAD "Draft release notes & highlight open risks" llm.ASK  "reports/release-brief.md" fs.WRITE
 ```
+
+## Using `forthix` MCP & Suggesting Reusable Words
+- **Forthix-First Rule:** Route every bounded file, JSON, data, and git operation through `forthix` MCP (`forthix_vocab` → `forthix_verify` → `forthix_run`) whenever `.forthix/policy.toml` and current host words support it.
+- **Log Missing Words/Modules:** Whenever you must fall back to Bash/Python/other tools because a Forthic word or module does not exist yet, note the missing `module.WORD` candidate as a TODO (so real agent usage steadily moves 100% of system interactions through Forthic).
+- Proactively suggest defining and saving a reusable Forthic word whenever a workflow repeats or looks useful beyond the current session.

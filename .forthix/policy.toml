@@ -1,0 +1,8 @@
+# Human-owned default-deny policy for forthic-rs
+modules = ["fs", "git"]
+
+[capabilities]
+fs_read = ["."]
+fs_write = ["benchmarks/out/"]
+process_exec = ["git"]
+stdout = true
