@@ -212,6 +212,8 @@ struct RawCapabilitiesToml {
     #[serde(default)]
     fs_read: Vec<String>,
     #[serde(default)]
+    git_read: Vec<String>,
+    #[serde(default)]
     fs_write: Vec<String>,
     #[serde(default)]
     fs_delete: Vec<String>,
@@ -232,6 +234,7 @@ struct RawCapabilitiesToml {
 impl RawCapabilitiesToml {
     fn merge(&mut self, other: Self) {
         self.fs_read.extend(other.fs_read);
+        self.git_read.extend(other.git_read);
         self.fs_write.extend(other.fs_write);
         self.fs_delete.extend(other.fs_delete);
         self.net.extend(other.net);
@@ -245,6 +248,12 @@ impl RawCapabilitiesToml {
     fn apply_into(self, target: &mut CapabilitySet) {
         for p in self.fs_read {
             target.insert(Capability::FsRead(PathBuf::from(p)));
+        }
+        if !self.git_read.is_empty() {
+            target.insert(Capability::ProcessExec("git".to_string()));
+            for p in self.git_read {
+                target.insert(Capability::FsRead(PathBuf::from(p)));
+            }
         }
         for p in self.fs_write {
             target.insert(Capability::FsWrite(PathBuf::from(p)));

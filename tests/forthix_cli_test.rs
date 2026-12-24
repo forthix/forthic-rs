@@ -321,3 +321,117 @@ fn test_telemetry_default_off_and_opt_in_jsonl() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_forthix_init_vocab_and_zero_flag_inline_run() {
+    let (root, repo, _policy_path, _script_path) = setup_cli_workspace("forthix-cli-ergonomics");
+    fs::write(repo.join("notes.md"), "hello notes").unwrap();
+
+    // 1. `forthix init` creates `.forthix/policy.toml`
+    let init_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["init"])
+        .output()
+        .expect("run forthix init");
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert!(repo.join(".forthix/policy.toml").exists());
+
+    // Refuses to overwrite without `--force`
+    let init_again = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["init"])
+        .output()
+        .expect("run forthix init again");
+    assert!(!init_again.status.success());
+
+    // Overwrites cleanly with `--force`
+    let init_force = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["init", "--force"])
+        .output()
+        .expect("run forthix init --force");
+    assert!(init_force.status.success());
+
+    // 2. `forthix vocab --json` masks out fs.WRITE/fs.PATCH/fs.RM under read-only policy
+    let vocab_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["vocab", "--json"])
+        .output()
+        .expect("run forthix vocab");
+    assert!(vocab_out.status.success());
+    let vocab_json: serde_json::Value = serde_json::from_slice(&vocab_out.stdout).unwrap();
+    let fs_words = vocab_json["host"]["fs"].as_array().unwrap();
+    let fs_text: Vec<&str> = fs_words.iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(fs_text.iter().any(|l| l.starts_with("fs.RECENT ")));
+    assert!(fs_text.iter().any(|l| l.starts_with("fs.LS ")));
+    assert!(!fs_text.iter().any(|l| l.starts_with("fs.WRITE ")));
+    assert!(!fs_text.iter().any(|l| l.starts_with("fs.RM ")));
+
+    // 3. Zero-flag inline `forthix verify "fs.RECENT"`
+    let ver_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["verify", "fs.RECENT"])
+        .output()
+        .expect("run zero-flag verify");
+    assert!(
+        ver_out.status.success(),
+        "verify failed: {}",
+        String::from_utf8_lossy(&ver_out.stderr)
+    );
+
+    // 4. Zero-flag inline `forthix run "fs.RECENT"` -> aligned table on stdout, receipt on stderr
+    let run_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["run", "fs.RECENT"])
+        .output()
+        .expect("run zero-flag fs.RECENT");
+    assert!(
+        run_out.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let stdout_str = String::from_utf8_lossy(&run_out.stdout);
+    let stderr_str = String::from_utf8_lossy(&run_out.stderr);
+    assert!(stdout_str.contains("name") && stdout_str.contains("mtime"));
+    assert!(stdout_str.contains("notes.md"));
+    assert!(stderr_str.contains("Per-Run Receipt"));
+
+    // 5. `-q` suppresses receipt on stderr while keeping stdout table
+    let quiet_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["run", "-q", "fs.RECENT"])
+        .output()
+        .expect("run -q fs.RECENT");
+    assert!(quiet_out.status.success());
+    assert!(String::from_utf8_lossy(&quiet_out.stdout).contains("notes.md"));
+    assert!(String::from_utf8_lossy(&quiet_out.stderr).trim().is_empty());
+
+    // 6. `--json` includes real JSON `"result"` array
+    let json_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["run", "fs.RECENT", "--json"])
+        .output()
+        .expect("run --json fs.RECENT");
+    assert!(json_out.status.success());
+    let run_json: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(run_json["ok"], true);
+    let arr = run_json["result"].as_array().expect("result must be JSON array");
+    assert!(arr.iter().any(|r| r["name"] == "notes.md"));
+
+    // 7. `-e` inline pure Forthic works even with default-deny policy (no policy.toml)
+    let pure_dir = root.join("pure_only");
+    fs::create_dir_all(&pure_dir).unwrap();
+    let eval_out = Command::new(forthix_bin())
+        .current_dir(&pure_dir)
+        .args(["run", "-q", "-e", "2 3 +"])
+        .output()
+        .expect("run -e pure math");
+    assert!(eval_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&eval_out.stdout).trim(), "5");
+
+    let _ = fs::remove_dir_all(&root);
+}

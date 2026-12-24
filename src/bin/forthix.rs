@@ -22,11 +22,12 @@ use forthic::policy::{
 use forthic::sandbox::{enforce_capabilities, SandboxStatus};
 use forthic::telemetry::{count_code_loc, emit_if_enabled, TelemetryEvent};
 use forthic::verify::{format_capability, verify, Policy, VerifyReport};
-use forthic::{CompiledProgram, ForthicError, Interpreter, Module};
+use forthic::vocab::{format_word_line, CORE_WORD_GROUPS};
+use forthic::{CompiledProgram, ForthicError, ForthicValue, Interpreter, Module};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, BufRead, ErrorKind, Write};
+use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::{mpsc, Arc};
@@ -46,13 +47,37 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Compile and statically verify a Forthic pipeline against a policy TOML
-    Verify {
-        /// Path to the .forthic script
-        file: PathBuf,
-        /// Path to the policy TOML file
+    /// Initialize a safe read-only `.forthix/policy.toml` in the workspace
+    Init {
+        /// Repository / workspace root (defaults to ".")
         #[arg(long)]
-        policy: PathBuf,
+        repo: Option<PathBuf>,
+        /// Overwrite existing `.forthix/policy.toml`
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print the policy-masked vocabulary allowed by the active policy
+    Vocab {
+        /// Optional path to the policy TOML file (auto-discovers .forthix/policy.toml or policy.toml)
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Repository / workspace root (defaults to ".")
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compile and statically verify a Forthic script, inline snippet, or stdin (`-`)
+    Verify {
+        /// Script path, inline Forthic code, or `-` for stdin
+        input: Option<String>,
+        /// Inline Forthic code to evaluate
+        #[arg(short = 'e', long = "eval")]
+        eval: Option<String>,
+        /// Optional path to the policy TOML file (auto-discovers .forthix/policy.toml or policy.toml)
+        #[arg(long)]
+        policy: Option<PathBuf>,
         /// Repository / workspace root (defaults to ".")
         #[arg(long)]
         repo: Option<PathBuf>,
@@ -65,11 +90,14 @@ enum Commands {
     },
     /// Verify and preview planned writes/LLM calls in dry-run mode without touching disk (V4)
     Plan {
-        /// Path to the .forthic script
-        file: PathBuf,
-        /// Path to the policy TOML file
+        /// Script path, inline Forthic code, or `-` for stdin
+        input: Option<String>,
+        /// Inline Forthic code to evaluate
+        #[arg(short = 'e', long = "eval")]
+        eval: Option<String>,
+        /// Optional path to the policy TOML file (auto-discovers .forthix/policy.toml or policy.toml)
         #[arg(long)]
-        policy: PathBuf,
+        policy: Option<PathBuf>,
         /// Repository / workspace root (defaults to ".")
         #[arg(long)]
         repo: Option<PathBuf>,
@@ -80,20 +108,23 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Verify, enforce Linux Landlock, execute, and print a Per-Run Receipt
+    /// Verify, enforce Linux Landlock, execute, and print result + Per-Run Receipt
     Run {
-        /// Path to the .forthic script
-        file: PathBuf,
-        /// Path to the policy TOML file
+        /// Script path, inline Forthic code, or `-` for stdin
+        input: Option<String>,
+        /// Inline Forthic code to evaluate
+        #[arg(short = 'e', long = "eval")]
+        eval: Option<String>,
+        /// Optional path to the policy TOML file (auto-discovers .forthix/policy.toml or policy.toml)
         #[arg(long)]
-        policy: PathBuf,
+        policy: Option<PathBuf>,
         /// Repository / workspace root (defaults to ".")
         #[arg(long)]
         repo: Option<PathBuf>,
         /// Optional GitHub issues JSON fixture path for offline replay
         #[arg(long)]
         fixture: Option<PathBuf>,
-        /// Optional SQLite store path for saved words/workflows
+        /// Optional SQLite store path for saved words/workflows (auto-discovers .forthix/words.sqlite if present)
         #[arg(long = "store", alias = "crystallize-db")]
         store: Option<PathBuf>,
         /// Natural-language intent label when saving the verified word/workflow
@@ -102,6 +133,9 @@ enum Commands {
         /// Skip Linux Landlock enforcement (for environments without kernel Landlock)
         #[arg(long)]
         no_sandbox: bool,
+        /// Suppress the Per-Run Receipt on stderr (clean pipeable stdout)
+        #[arg(short = 'q', long)]
+        quiet: bool,
         /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
@@ -135,37 +169,59 @@ enum Commands {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Init { repo, force } => cmd_init(repo.as_deref(), force),
+        Commands::Vocab { policy, repo, json } => cmd_vocab(policy.as_deref(), repo.as_deref(), json),
         Commands::Verify {
-            file,
+            input,
+            eval,
             policy,
             repo,
             fixture,
             json,
-        } => cmd_verify(&file, &policy, repo.as_deref(), fixture.as_deref(), json),
+        } => cmd_verify(
+            input.as_deref(),
+            eval.as_deref(),
+            policy.as_deref(),
+            repo.as_deref(),
+            fixture.as_deref(),
+            json,
+        ),
         Commands::Plan {
-            file,
+            input,
+            eval,
             policy,
             repo,
             fixture,
             json,
-        } => cmd_plan(&file, &policy, repo.as_deref(), fixture.as_deref(), json),
+        } => cmd_plan(
+            input.as_deref(),
+            eval.as_deref(),
+            policy.as_deref(),
+            repo.as_deref(),
+            fixture.as_deref(),
+            json,
+        ),
         Commands::Run {
-            file,
+            input,
+            eval,
             policy,
             repo,
             fixture,
             store,
             intent,
             no_sandbox,
+            quiet,
             json,
         } => cmd_run(
-            &file,
-            &policy,
+            input.as_deref(),
+            eval.as_deref(),
+            policy.as_deref(),
             repo.as_deref(),
             fixture.as_deref(),
             store.as_deref(),
             intent.as_deref(),
             no_sandbox,
+            quiet,
             json,
         ),
         Commands::Demo { json } => cmd_demo(json),
@@ -186,7 +242,7 @@ fn main() -> ExitCode {
 }
 
 // ========================================
-// Helpers: Policy, Interpreter, Hairline Box
+// Helpers: Policy, Input, Formatting, Hairline Box
 // ========================================
 
 fn load_policy(path: &Path) -> Result<Policy, String> {
@@ -195,8 +251,196 @@ fn load_policy(path: &Path) -> Result<Policy, String> {
     Policy::from_toml(&content)
 }
 
-fn load_script(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("Failed to read script '{}': {e}", path.display()))
+/// Auto-discover policy: explicit `--policy`, then `<repo>/.forthix/policy.toml`,
+/// then `<repo>/policy.toml`, else strict pure/default-deny (`Policy::new()`).
+fn resolve_cli_policy(
+    policy_path: Option<&Path>,
+    repo_dir: &Path,
+) -> Result<(Policy, String), String> {
+    if let Some(p) = policy_path {
+        return Ok((load_policy(p)?, p.display().to_string()));
+    }
+    let dot_policy = repo_dir.join(".forthix/policy.toml");
+    if dot_policy.exists() {
+        return Ok((load_policy(&dot_policy)?, dot_policy.display().to_string()));
+    }
+    let root_policy = repo_dir.join("policy.toml");
+    if root_policy.exists() {
+        return Ok((load_policy(&root_policy)?, root_policy.display().to_string()));
+    }
+    Ok((Policy::new(), "default-deny (pure)".to_string()))
+}
+
+/// Resolve Forthic source from `-e/--eval`, `-` (stdin), a `.forthic`/existing file, or inline code.
+fn resolve_input(input: Option<&str>, eval: Option<&str>) -> Result<(String, String), String> {
+    if let Some(code) = eval {
+        return Ok((code.to_string(), "inline".to_string()));
+    }
+    let Some(raw) = input else {
+        return Err(
+            "Provide a .forthic script path, inline Forthic code, '-' for stdin, or -e <CODE>"
+                .to_string(),
+        );
+    };
+    if raw == "-" {
+        let mut buf = String::new();
+        io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("Failed reading Forthic from stdin: {e}"))?;
+        return Ok((buf, "stdin".to_string()));
+    }
+    let path = Path::new(raw);
+    if path.is_file() {
+        let script = fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read script '{}': {e}", path.display()))?;
+        let label = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("forthic-workflow")
+            .to_string();
+        return Ok((script, label));
+    }
+    if raw.ends_with(".forthic") {
+        return Err(format!("Failed to read script '{raw}': file not found"));
+    }
+    Ok((raw.to_string(), "inline".to_string()))
+}
+
+fn forthic_value_to_json(val: &ForthicValue) -> serde_json::Value {
+    match val {
+        ForthicValue::Null => serde_json::Value::Null,
+        ForthicValue::Bool(b) => serde_json::Value::Bool(*b),
+        ForthicValue::Int(i) => serde_json::json!(i),
+        ForthicValue::Float(f) => serde_json::json!(f),
+        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => serde_json::Value::String(s.clone()),
+        ForthicValue::Array(items) => {
+            serde_json::Value::Array(items.iter().map(forthic_value_to_json).collect())
+        }
+        ForthicValue::Record(map) => {
+            let mut obj = serde_json::Map::new();
+            for (k, v) in map {
+                obj.insert(k.clone(), forthic_value_to_json(v));
+            }
+            serde_json::Value::Object(obj)
+        }
+        ForthicValue::Date(d) => serde_json::Value::String(d.format("%Y-%m-%d").to_string()),
+        ForthicValue::Time(t) => serde_json::Value::String(t.format("%H:%M:%S").to_string()),
+        ForthicValue::DateTime(dt) => serde_json::Value::String(dt.to_rfc3339()),
+        ForthicValue::Duration(d) => serde_json::Value::String(format!("{}s", d.num_seconds())),
+        ForthicValue::Block(_)
+        | ForthicValue::WordOptions(_)
+        | ForthicValue::StartArrayMarker
+        | ForthicValue::StartRecordMarker => serde_json::Value::Null,
+    }
+}
+
+fn truncate_cell(s: &str, max_chars: usize) -> String {
+    let single = s.replace(['\r', '\n'], " ");
+    if single.chars().count() <= max_chars {
+        single
+    } else {
+        let mut out: String = single.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn format_table_cell(val: &ForthicValue) -> (String, bool) {
+    match val {
+        ForthicValue::Null => ("—".to_string(), false),
+        ForthicValue::Bool(b) => (b.to_string(), false),
+        ForthicValue::Int(i) => (i.to_string(), true),
+        ForthicValue::Float(f) => (format!("{f:.2}"), true),
+        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => (truncate_cell(s, 48), false),
+        ForthicValue::Date(d) => (d.format("%Y-%m-%d").to_string(), false),
+        ForthicValue::Time(t) => (t.format("%H:%M:%S").to_string(), false),
+        ForthicValue::DateTime(dt) => (dt.to_rfc3339(), false),
+        ForthicValue::Duration(d) => (format!("{}s", d.num_seconds()), true),
+        other => (
+            truncate_cell(&forthic_value_to_json(other).to_string(), 48),
+            false,
+        ),
+    }
+}
+
+fn format_human_result(val: &ForthicValue) -> String {
+    match val {
+        ForthicValue::Array(items)
+            if !items.is_empty() && items.iter().all(|v| matches!(v, ForthicValue::Record(_))) =>
+        {
+            let mut headers: Vec<String> = Vec::new();
+            for item in items {
+                if let ForthicValue::Record(map) = item {
+                    for k in map.keys() {
+                        if !headers.contains(k) {
+                            headers.push(k.clone());
+                        }
+                    }
+                }
+            }
+            if headers.is_empty() {
+                return serde_json::to_string_pretty(&forthic_value_to_json(val))
+                    .unwrap_or_default();
+            }
+            let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+            let mut right_align: Vec<bool> = vec![false; headers.len()];
+            let mut rows: Vec<Vec<String>> = Vec::with_capacity(items.len());
+
+            for item in items {
+                if let ForthicValue::Record(map) = item {
+                    let mut row = Vec::with_capacity(headers.len());
+                    for (i, h) in headers.iter().enumerate() {
+                        let (cell, is_num) = map
+                            .get(h)
+                            .map(format_table_cell)
+                            .unwrap_or_else(|| ("—".to_string(), false));
+                        let len = cell.chars().count();
+                        if len > widths[i] {
+                            widths[i] = len;
+                        }
+                        if is_num {
+                            right_align[i] = true;
+                        }
+                        row.push(cell);
+                    }
+                    rows.push(row);
+                }
+            }
+
+            let mut out = String::new();
+            let header_line: Vec<String> = headers
+                .iter()
+                .enumerate()
+                .map(|(i, h)| format!("{:<w$}", h, w = widths[i]))
+                .collect();
+            out.push_str(&header_line.join("  "));
+            out.push('\n');
+            let sep_line: Vec<String> = widths.iter().map(|&w| "─".repeat(w)).collect();
+            out.push_str(&sep_line.join("  "));
+            for row in rows {
+                out.push('\n');
+                let line: Vec<String> = row
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        if right_align[i] {
+                            format!("{:>w$}", c, w = widths[i])
+                        } else {
+                            format!("{:<w$}", c, w = widths[i])
+                        }
+                    })
+                    .collect();
+                out.push_str(&line.join("  "));
+            }
+            out
+        }
+        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => s.clone(),
+        ForthicValue::Int(i) => i.to_string(),
+        ForthicValue::Float(f) => f.to_string(),
+        ForthicValue::Bool(b) => b.to_string(),
+        ForthicValue::Null => "null".to_string(),
+        _ => serde_json::to_string_pretty(&forthic_value_to_json(val)).unwrap_or_default(),
+    }
 }
 
 fn build_llm_config() -> LlmHostConfig {
@@ -355,16 +599,17 @@ fn handle_mcp_sampling_request<I>(
         .send(Err("EOF while waiting for MCP sampling/createMessage response".to_string()));
 }
 
-fn print_box(title: &str, rows: &[(&str, String)]) {
+fn print_box_to<W: Write>(mut w: W, title: &str, rows: &[(&str, String)]) {
     let width = 76usize;
     let header = format!("┌─ {} ", title);
     let header_chars = header.chars().count();
     let fill = width.saturating_sub(header_chars + 1);
-    println!("{}{}┐", header.bold(), "─".repeat(fill));
+    let _ = writeln!(w, "{}{}┐", header.bold(), "─".repeat(fill));
 
     let label_w = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(10);
     for (label, value) in rows {
-        println!(
+        let _ = writeln!(
+            w,
             "│ {:<label_w$} : {}",
             label.dimmed(),
             value,
@@ -372,7 +617,182 @@ fn print_box(title: &str, rows: &[(&str, String)]) {
         );
     }
 
-    println!("└{}┘", "─".repeat(width - 2));
+    let _ = writeln!(w, "└{}┘", "─".repeat(width - 2));
+}
+
+fn print_box(title: &str, rows: &[(&str, String)]) {
+    print_box_to(io::stdout(), title, rows);
+}
+
+fn print_box_stderr(title: &str, rows: &[(&str, String)]) {
+    print_box_to(io::stderr(), title, rows);
+}
+
+// ========================================
+// Subcommands: `forthix init` & `forthix vocab`
+// ========================================
+
+const STARTER_POLICY_TOML: &str = r#"# Forthix workspace policy (safe read-only starter)
+# Grant fs_write, fs_delete, net, or llm_ask explicitly when needed.
+
+modules = ["fs", "git"]
+
+[capabilities]
+fs_read = ["."]
+git_read = ["."]
+fs_write = []
+fs_delete = []
+"#;
+
+fn cmd_init(repo: Option<&Path>, force: bool) -> ExitCode {
+    let repo_dir = repo.unwrap_or_else(|| Path::new("."));
+    let target = repo_dir.join(".forthix/policy.toml");
+    if target.exists() && !force {
+        eprintln!(
+            "{} '{}' already exists (pass --force to overwrite)",
+            "error:".red().bold(),
+            target.display()
+        );
+        return ExitCode::from(1);
+    }
+    if let Some(parent) = target.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            eprintln!(
+                "{} failed creating '{}': {e}",
+                "error:".red().bold(),
+                parent.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    if let Err(e) = fs::write(&target, STARTER_POLICY_TOML) {
+        eprintln!(
+            "{} failed writing '{}': {e}",
+            "error:".red().bold(),
+            target.display()
+        );
+        return ExitCode::from(2);
+    }
+    println!(
+        "{} Created {} (read-only starter: fs_read=[\".\"], git_read=[\".\"], fs_write=[], fs_delete=[]).",
+        "✓".green().bold(),
+        target.display()
+    );
+    println!(
+        "Next: try `forthix run \"fs.RECENT\"` or inspect allowed words with `forthix vocab`."
+    );
+    ExitCode::SUCCESS
+}
+
+fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) -> ExitCode {
+    let started = Instant::now();
+    let repo_dir = repo.unwrap_or_else(|| Path::new("."));
+    let (policy, policy_source) = match resolve_cli_policy(policy_path, repo_dir) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("{} {e}", "error:".red().bold());
+            return ExitCode::from(2);
+        }
+    };
+
+    let interp = build_interpreter(repo_dir, None, &policy);
+    let app = interp.get_app_module();
+
+    // Policy-masked host vocabulary V^{-1}(P): include only words in `policy.modules`
+    // whose capabilities are all permitted by `policy.allows_capability`.
+    let mut host_sections: Vec<(String, Vec<String>)> = Vec::new();
+    for mod_name in &policy.modules {
+        let prefix = format!("{mod_name}.");
+        let mut lines = Vec::new();
+        for word in app.words() {
+            if !word.name().starts_with(&prefix) {
+                continue;
+            }
+            let allowed = word
+                .capabilities()
+                .iter()
+                .all(|cap| policy.allows_capability(cap));
+            if allowed {
+                lines.push(format_word_line(word.as_ref()));
+            }
+        }
+        lines.sort();
+        if !lines.is_empty() {
+            host_sections.push((mod_name.clone(), lines));
+        }
+    }
+
+    // Core vocabulary (mask `PRINT` if `Capability::Stdout` is not granted)
+    let allow_stdout = policy.allows_capability(&Capability::Stdout);
+    let core_sections: Vec<(&str, Vec<&str>)> = CORE_WORD_GROUPS
+        .iter()
+        .map(|(group, words)| {
+            let filtered: Vec<&str> = words
+                .iter()
+                .copied()
+                .filter(|w| *w != "PRINT" || allow_stdout)
+                .collect();
+            (*group, filtered)
+        })
+        .collect();
+
+    emit_if_enabled(&TelemetryEvent::new(
+        "cli",
+        "vocab",
+        repo_dir,
+        true,
+        "run",
+        None,
+        started.elapsed().as_secs_f64() * 1000.0,
+        None,
+        false,
+        0,
+        Vec::new(),
+    ));
+
+    if json_out {
+        let host_json: serde_json::Map<String, serde_json::Value> = host_sections
+            .iter()
+            .map(|(m, words)| (m.clone(), serde_json::json!(words)))
+            .collect();
+        let core_json: serde_json::Map<String, serde_json::Value> = core_sections
+            .iter()
+            .map(|(g, words)| ((*g).to_string(), serde_json::json!(words)))
+            .collect();
+        let out = serde_json::json!({
+            "ok": true,
+            "policy": policy_source,
+            "modules": policy.modules,
+            "host": host_json,
+            "core": core_json,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    } else {
+        println!(
+            "{} (policy: {})",
+            "Forthix Policy-Masked Vocabulary V⁻¹(P)".bold(),
+            policy_source.dimmed()
+        );
+        if host_sections.is_empty() {
+            println!(
+                "\n{} none (default-deny pure mode; run `forthix init` to enable read-only fs & git)",
+                "Host modules:".dimmed()
+            );
+        } else {
+            for (mod_name, lines) in &host_sections {
+                println!("\n{}", format!("[{mod_name}]").green().bold());
+                for line in lines {
+                    println!("  {line}");
+                }
+            }
+        }
+        println!("\n{}", "[core]".cyan().bold());
+        for (group, words) in &core_sections {
+            println!("  {}: {}", group.dimmed(), words.join(" "));
+        }
+    }
+
+    ExitCode::SUCCESS
 }
 
 fn format_caps_list(caps: &CapabilitySet) -> String {
@@ -390,22 +810,23 @@ fn format_caps_list(caps: &CapabilitySet) -> String {
 // ========================================
 
 fn cmd_verify(
-    file: &Path,
-    policy_path: &Path,
+    input: Option<&str>,
+    eval: Option<&str>,
+    policy_path: Option<&Path>,
     repo: Option<&Path>,
     fixture: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
     let started = Instant::now();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
-    let policy = match load_policy(policy_path) {
+    let (policy, _) = match resolve_cli_policy(policy_path, repo_dir) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{} {e}", "error:".red().bold());
             return ExitCode::from(2);
         }
     };
-    let script = match load_script(file) {
+    let (script, _) = match resolve_input(input, eval) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{} {e}", "error:".red().bold());
@@ -511,22 +932,23 @@ struct PlanOutput {
 }
 
 fn cmd_plan(
-    file: &Path,
-    policy_path: &Path,
+    input: Option<&str>,
+    eval: Option<&str>,
+    policy_path: Option<&Path>,
     repo: Option<&Path>,
     fixture: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
     let started = Instant::now();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
-    let policy = match load_policy(policy_path) {
+    let (policy, _) = match resolve_cli_policy(policy_path, repo_dir) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{} {e}", "error:".red().bold());
             return ExitCode::from(2);
         }
     };
-    let script = match load_script(file) {
+    let (script, _) = match resolve_input(input, eval) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{} {e}", "error:".red().bold());
@@ -656,6 +1078,7 @@ fn cmd_plan(
 #[derive(Serialize)]
 struct RunReceipt {
     ok: bool,
+    result: serde_json::Value,
     verify: VerifyReport,
     sandbox: SandboxStatus,
     steps: usize,
@@ -668,29 +1091,38 @@ struct RunReceipt {
 
 #[allow(clippy::too_many_arguments)]
 fn cmd_run(
-    file: &Path,
-    policy_path: &Path,
+    input: Option<&str>,
+    eval: Option<&str>,
+    policy_path: Option<&Path>,
     repo: Option<&Path>,
     fixture: Option<&Path>,
     store_path: Option<&Path>,
     intent: Option<&str>,
     no_sandbox: bool,
+    quiet: bool,
     json_out: bool,
 ) -> ExitCode {
     let repo_dir = repo.unwrap_or_else(|| Path::new(".")).to_path_buf();
-    let policy = match load_policy(policy_path) {
+    let (policy, _) = match resolve_cli_policy(policy_path, &repo_dir) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{} {e}", "error:".red().bold());
             return ExitCode::from(2);
         }
     };
-    let script = match load_script(file) {
+    let (script, input_label) = match resolve_input(input, eval) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{} {e}", "error:".red().bold());
             return ExitCode::from(2);
         }
+    };
+    // Auto-discover `<repo>/.forthix/words.sqlite` if present when `--store` is omitted
+    let discovered_store = repo_dir.join(".forthix/words.sqlite");
+    let effective_store: Option<PathBuf> = match store_path {
+        Some(p) => Some(p.to_path_buf()),
+        None if intent.is_some() && discovered_store.exists() => Some(discovered_store),
+        None => None,
     };
 
     let fixture_owned = fixture.map(Path::to_path_buf);
@@ -716,7 +1148,7 @@ fn cmd_run(
     // Execute compile -> verify -> Landlock -> execute on a dedicated OS thread
     // so the main CLI thread remains unconfined for SQLite save, LLM proxy, and telemetry.
     let started = Instant::now();
-    let worker = std::thread::spawn(move || -> Result<(VerifyReport, SandboxStatus, usize, usize, Vec<TraceEvent>), (Option<VerifyReport>, String)> {
+    let worker = std::thread::spawn(move || -> Result<(VerifyReport, SandboxStatus, usize, usize, Option<ForthicValue>, Vec<TraceEvent>), (Option<VerifyReport>, String)> {
         let mut interp = build_interpreter_with_llm(
             &repo_for_thread,
             fixture_owned.as_deref(),
@@ -752,7 +1184,8 @@ fn cmd_run(
 
         let steps = interp.exec_context().steps();
         let llm_calls = interp.exec_context().llm_calls();
-        Ok((report, sandbox_status, steps, llm_calls, trace.events()))
+        let stack_top = interp.stack_peek().cloned();
+        Ok((report, sandbox_status, steps, llm_calls, stack_top, trace.events()))
     });
 
     if let (Some(rx), Some(backend)) = (llm_proxy_rx, env_backend) {
@@ -834,7 +1267,7 @@ fn cmd_run(
             }
             ExitCode::from(1)
         }
-        Ok((report, sandbox_status, steps, llm_calls, events)) => {
+        Ok((report, sandbox_status, steps, llm_calls, stack_top, events)) => {
             let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
             let words_used = collect_trace_words(&events);
             emit_if_enabled(&TelemetryEvent::new(
@@ -851,13 +1284,10 @@ fn cmd_run(
                 words_used,
             ));
             let mut saved_id = None;
-            if let Some(db_path) = store_path {
-                let intent_label = intent.map(ToString::to_string).unwrap_or_else(|| {
-                    file.file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("forthic-workflow")
-                        .to_string()
-                });
+            if let Some(ref db_path) = effective_store {
+                let intent_label = intent
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| input_label.clone());
                 let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
                 if let Some(parent) = db_path.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -883,8 +1313,13 @@ fn cmd_run(
                 .collect();
 
             if json_out {
+                let result_json = stack_top
+                    .as_ref()
+                    .map(forthic_value_to_json)
+                    .unwrap_or(serde_json::Value::Null);
                 let receipt = RunReceipt {
                     ok: true,
+                    result: result_json,
                     verify: report,
                     sandbox: sandbox_status,
                     steps,
@@ -896,32 +1331,43 @@ fn cmd_run(
                 };
                 println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
             } else {
-                let sandbox_label = match sandbox_status {
-                    SandboxStatus::FullyEnforced => "ENFORCED (Landlock ABI::V5)".green().bold().to_string(),
-                    SandboxStatus::PartiallyEnforced => "PARTIALLY ENFORCED".yellow().bold().to_string(),
-                    SandboxStatus::NotEnforced => "NOT ENFORCED".yellow().to_string(),
-                    SandboxStatus::Unsupported => "UNSUPPORTED (non-Linux)".dimmed().to_string(),
-                };
-                let saved_label = match saved_id {
-                    Some(id) => format!("✓ (id={id})").green().bold().to_string(),
-                    None => "—".dimmed().to_string(),
-                };
-                let llm_label = format!(
-                    "{llm_calls} {} · 0 plumbing tokens",
-                    if llm_calls == 1 { "call" } else { "calls" }
-                );
-                let mut rows = vec![
-                    ("Status", "VERIFIED & EXECUTED ✓".green().bold().to_string()),
-                    ("Capabilities", format_caps_list(&report.capabilities)),
-                    ("Landlock", sandbox_label),
-                    ("Duration", format!("{duration_ms:.1} ms")),
-                    ("LLM", llm_label),
-                    ("Saved", saved_label),
-                ];
-                for (idx, act) in actions.iter().enumerate() {
-                    rows.push((if idx == 0 { "Receipt" } else { "" }, format!("• {act}")));
+                if let Some(ref val) = stack_top {
+                    println!("{}", format_human_result(val));
                 }
-                print_box("forthix run — Per-Run Receipt", &rows);
+                if !quiet {
+                    let sandbox_label = match sandbox_status {
+                        SandboxStatus::FullyEnforced => {
+                            "ENFORCED (Landlock ABI::V5)".green().bold().to_string()
+                        }
+                        SandboxStatus::PartiallyEnforced => {
+                            "PARTIALLY ENFORCED".yellow().bold().to_string()
+                        }
+                        SandboxStatus::NotEnforced => "NOT ENFORCED".yellow().to_string(),
+                        SandboxStatus::Unsupported => {
+                            "UNSUPPORTED (non-Linux)".dimmed().to_string()
+                        }
+                    };
+                    let saved_label = match saved_id {
+                        Some(id) => format!("✓ (id={id})").green().bold().to_string(),
+                        None => "—".dimmed().to_string(),
+                    };
+                    let llm_label = format!(
+                        "{llm_calls} {} · 0 plumbing tokens",
+                        if llm_calls == 1 { "call" } else { "calls" }
+                    );
+                    let mut rows = vec![
+                        ("Status", "VERIFIED & EXECUTED ✓".green().bold().to_string()),
+                        ("Capabilities", format_caps_list(&report.capabilities)),
+                        ("Landlock", sandbox_label),
+                        ("Duration", format!("{duration_ms:.1} ms")),
+                        ("LLM", llm_label),
+                        ("Saved", saved_label),
+                    ];
+                    for (idx, act) in actions.iter().enumerate() {
+                        rows.push((if idx == 0 { "Receipt" } else { "" }, format!("• {act}")));
+                    }
+                    print_box_stderr("forthix run — Per-Run Receipt", &rows);
+                }
             }
 
             ExitCode::SUCCESS
@@ -1636,10 +2082,23 @@ where
             .execute_compiled(&program)
             .map_err(|e| (Some(report.clone()), format!("execution failed: {e}")))?;
 
-        let stack_top = interp.stack_peek().map(|v| format!("{v:?}"));
+        let stack_top_val = interp.stack_peek().cloned();
+        let stack_top = stack_top_val.as_ref().map(|v| format!("{v:?}"));
+        let result_json = stack_top_val
+            .as_ref()
+            .map(forthic_value_to_json)
+            .unwrap_or(serde_json::Value::Null);
         let steps = interp.exec_context().steps();
         let llm_calls = interp.exec_context().llm_calls();
-        Ok((report, sandbox_status, steps, llm_calls, stack_top, trace.events()))
+        Ok((
+            report,
+            sandbox_status,
+            steps,
+            llm_calls,
+            stack_top,
+            result_json,
+            trace.events(),
+        ))
     });
 
     if let Some(rx) = llm_proxy_rx {
@@ -1716,7 +2175,7 @@ where
                 true,
             )
         }
-        Ok(Ok((report, sandbox, steps, llm_calls, stack_top, events))) => {
+        Ok(Ok((report, sandbox, steps, llm_calls, stack_top, result_json, events))) => {
             if !dry_run && !saved_hit {
                 if let (Some(intent_label), Some(db_path)) = (intent, store_path) {
                     let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
@@ -1756,6 +2215,7 @@ where
                 serde_json::json!({
                     "ok": true,
                     "dry_run": dry_run,
+                    "result": result_json,
                     "verify": report,
                     "sandbox": sandbox,
                     "steps": steps,
