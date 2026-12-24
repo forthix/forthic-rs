@@ -234,6 +234,14 @@ fn build_interpreter_with_llm(
             _ => None,
         })
         .collect();
+    let delete_paths: Vec<PathBuf> = policy
+        .capabilities
+        .iter()
+        .filter_map(|c| match c {
+            Capability::FsDelete(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
 
     let mut fs_cfg = FsHostConfig::new(repo);
     if !read_paths.is_empty() {
@@ -241,6 +249,9 @@ fn build_interpreter_with_llm(
     }
     if !write_paths.is_empty() {
         fs_cfg = fs_cfg.with_write_paths(write_paths);
+    }
+    if !delete_paths.is_empty() {
+        fs_cfg = fs_cfg.with_delete_paths(delete_paths);
     }
 
     let gh_cfg = match fixture {

@@ -155,6 +155,7 @@ fn parse_stack_type(raw: &str) -> StackType {
 pub enum Capability {
     FsRead(PathBuf),
     FsWrite(PathBuf),
+    FsDelete(PathBuf),
     Net(String),
     LlmAsk,
     ProcessExec(String),

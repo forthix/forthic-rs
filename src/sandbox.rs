@@ -101,6 +101,19 @@ pub fn enforce_capabilities(caps: &CapabilitySet) -> Result<SandboxStatus, Sandb
                     .add_rule(PathBeneath::new(fd, AccessFs::from_write(abi)))
                     .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
             }
+            Capability::FsDelete(raw_path) => {
+                let dir_target = resolve_write_directory(raw_path)?;
+                if dir_target.exists() {
+                    let fd = PathFd::new(&dir_target).map_err(|e| {
+                        SandboxError::Ruleset(format!("FsDelete '{}': {e}", dir_target.display()))
+                    })?;
+                    let del_access =
+                        AccessFs::RemoveFile | AccessFs::RemoveDir | AccessFs::ReadDir;
+                    ruleset = ruleset
+                        .add_rule(PathBeneath::new(fd, del_access))
+                        .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
+                }
+            }
             Capability::ProcessExec(_) => {
                 // Allow read+exec of standard OS binary/library paths so an allowlisted
                 // subprocess (e.g. `git`) can load shared libraries without exposing user

@@ -173,6 +173,10 @@ impl Policy {
                 Capability::FsWrite(allow_path) => path_matches_prefix(req, allow_path),
                 _ => false,
             }),
+            Capability::FsDelete(req) => self.capabilities.iter().any(|allowed| match allowed {
+                Capability::FsDelete(allow_path) => path_matches_prefix(req, allow_path),
+                _ => false,
+            }),
             Capability::Net(req_host) => self.capabilities.iter().any(|allowed| match allowed {
                 Capability::Net(allow_host) => host_matches(req_host, allow_host),
                 _ => false,
@@ -210,6 +214,8 @@ struct RawCapabilitiesToml {
     #[serde(default)]
     fs_write: Vec<String>,
     #[serde(default)]
+    fs_delete: Vec<String>,
+    #[serde(default)]
     net: Vec<String>,
     #[serde(default)]
     llm_ask: bool,
@@ -227,6 +233,7 @@ impl RawCapabilitiesToml {
     fn merge(&mut self, other: Self) {
         self.fs_read.extend(other.fs_read);
         self.fs_write.extend(other.fs_write);
+        self.fs_delete.extend(other.fs_delete);
         self.net.extend(other.net);
         self.llm_ask = self.llm_ask || other.llm_ask;
         self.process_exec.extend(other.process_exec);
@@ -241,6 +248,9 @@ impl RawCapabilitiesToml {
         }
         for p in self.fs_write {
             target.insert(Capability::FsWrite(PathBuf::from(p)));
+        }
+        for p in self.fs_delete {
+            target.insert(Capability::FsDelete(PathBuf::from(p)));
         }
         for h in self.net {
             target.insert(Capability::Net(h));
@@ -559,6 +569,7 @@ pub fn format_capability(cap: &Capability) -> String {
     match cap {
         Capability::FsRead(p) => format!("fs.read({})", p.display()),
         Capability::FsWrite(p) => format!("fs.write({})", p.display()),
+        Capability::FsDelete(p) => format!("fs.delete({})", p.display()),
         Capability::Net(host) => format!("net({host})"),
         Capability::LlmAsk => "llm.ask".to_string(),
         Capability::ProcessExec(cmd) => format!("exec({cmd})"),
