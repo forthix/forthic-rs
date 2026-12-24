@@ -203,7 +203,7 @@ fn test_forthix_plan_and_run_with_crystallize() {
     assert_eq!(run_json["ok"], true);
     assert_eq!(run_json["llm_calls"], 1);
     assert_eq!(run_json["plumbing_tokens"], 0);
-    assert!(run_json["crystallized_id"].as_i64().is_some());
+    assert!(run_json["saved_id"].as_i64().is_some());
     assert!(out_file.exists(), "forthix run must create reports/release-brief.md");
 
     let _ = fs::remove_dir_all(&root);
@@ -225,7 +225,7 @@ fn test_forthix_demo_runs_offline_v1_through_v4() {
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["ok"], true);
     assert!(json["v1_summary"].as_str().unwrap().starts_with("VERIFIED:"));
-    assert_eq!(json["v1_crystallized_hits"], 2);
+    assert_eq!(json["v1_saved_hits"], 2);
     assert!(json["v2_blocked_summary"]
         .as_str()
         .unwrap()

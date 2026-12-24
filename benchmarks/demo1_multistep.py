@@ -238,7 +238,7 @@ def run_forthix_case(
         "--json",
     ]
     if db_path is not None:
-        cmd.extend(["--crystallize-db", str(db_path)])
+        cmd.extend(["--store", str(db_path)])
     if intent is not None:
         cmd.extend(["--intent", intent])
     t0 = time.perf_counter()
@@ -285,7 +285,7 @@ def run_mcp_replay(
             str(repo),
             "--fixture",
             str(fixture_path),
-            "--crystallize-db",
+            "--store",
             str(db_path),
         ],
         input=f"{init_req}\n{run_req}\n",
@@ -297,7 +297,7 @@ def run_mcp_replay(
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     resp = json.loads(lines[-1])
     payload = json.loads(resp["result"]["content"][0]["text"])
-    return bool(payload.get("ok")) and bool(payload.get("crystallized_hit")), ms, payload
+    return bool(payload.get("ok")) and bool(payload.get("saved_hit")), ms, payload
 
 
 def run_python_script(script_path: Path, repo: Path, fixture_path: Path) -> tuple[bool, float, str]:
@@ -357,14 +357,24 @@ def fetch_forthix_vocab(
     return str(payload["prompt"])
 
 
+def _extract_fenced_block(raw: str, lang_pattern: str) -> str:
+    """Extract a fenced code block without truncating on inner Markdown fences inside string literals."""
+    m = re.search(rf"^[ \t]*```(?:{lang_pattern})?[ \t]*\r?\n", raw, re.MULTILINE | re.IGNORECASE)
+    if not m:
+        return raw.strip()
+    rest = raw[m.end() :]
+    closers = list(re.finditer(r"^[ \t]*```[ \t]*$", rest, re.MULTILINE))
+    if closers:
+        return rest[: closers[-1].start()].strip()
+    return rest.strip()
+
+
 def extract_python_block(raw: str) -> str:
-    m = re.search(r"```(?:python|py)?\s*\n(.*?)```", raw, re.DOTALL | re.IGNORECASE)
-    return m.group(1).strip() if m else raw.strip()
+    return _extract_fenced_block(raw, r"python|py")
 
 
 def extract_forthic_block(raw: str) -> str:
-    m = re.search(r"```(?:forthic|forth)?\s*\n(.*?)```", raw, re.DOTALL | re.IGNORECASE)
-    return m.group(1).strip() if m else raw.strip()
+    return _extract_fenced_block(raw, r"forthic|forth")
 
 
 def run_live_forthic_agent(

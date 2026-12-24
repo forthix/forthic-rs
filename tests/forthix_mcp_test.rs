@@ -109,7 +109,7 @@ fn test_forthix_mcp_stdio_end_to_end() {
             repo.to_str().unwrap(),
             "--fixture",
             fixture.to_str().unwrap(),
-            "--crystallize-db",
+            "--store",
             db_path.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
@@ -251,11 +251,11 @@ fn test_forthix_mcp_stdio_end_to_end() {
     let run_payload: Value =
         serde_json::from_str(run_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(run_payload["ok"], true);
-    assert_eq!(run_payload["crystallized_hit"], false);
-    assert!(run_payload["crystallized_id"].as_i64().is_some());
+    assert_eq!(run_payload["saved_hit"], false);
+    assert!(run_payload["saved_id"].as_i64().is_some());
     assert!(repo.join("reports/release-brief.md").exists());
 
-    // 7. tools/call -> forthix_run (repeat run by intent alone -> 0-token crystallized replay!)
+    // 7. tools/call -> forthix_run (repeat run by intent alone -> 0-token saved word replay!)
     let replay_resp = send_rpc(
         &mut stdin,
         &mut stdout,
@@ -276,7 +276,7 @@ fn test_forthix_mcp_stdio_end_to_end() {
         serde_json::from_str(replay_resp["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap();
     assert_eq!(replay_payload["ok"], true);
-    assert_eq!(replay_payload["crystallized_hit"], true);
+    assert_eq!(replay_payload["saved_hit"], true);
     assert_eq!(replay_payload["plumbing_tokens"], 0);
 
     drop(stdin);
@@ -312,7 +312,7 @@ fn test_mcp_demo_policy_drop_in_full_session() {
             ".",
             "--fixture",
             fixture_path.to_str().unwrap(),
-            "--crystallize-db",
+            "--store",
             db_path.to_str().unwrap(),
         ])
         .stdin(Stdio::piped())
@@ -415,13 +415,13 @@ fn test_mcp_demo_policy_drop_in_full_session() {
     let run1_payload: Value =
         serde_json::from_str(run1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(run1_payload["ok"], true);
-    assert_eq!(run1_payload["crystallized_hit"], false);
-    assert!(run1_payload["crystallized_id"].as_i64().is_some());
+    assert_eq!(run1_payload["saved_hit"], false);
+    assert!(run1_payload["saved_id"].as_i64().is_some());
     #[cfg(all(target_os = "linux", feature = "sandbox"))]
     assert_eq!(run1_payload["sandbox"], "FullyEnforced");
     assert!(repo.join("reports/release-brief.md").exists());
 
-    // 6. second forthix_run (replays from SQLite CrystallizeStore with 0 plumbing tokens)
+    // 6. second forthix_run (replays saved word/workflow from SQLite store with 0 plumbing tokens)
     let run2 = send_rpc(
         &mut stdin,
         &mut stdout,
@@ -438,13 +438,98 @@ fn test_mcp_demo_policy_drop_in_full_session() {
     let run2_payload: Value =
         serde_json::from_str(run2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(run2_payload["ok"], true);
-    assert_eq!(run2_payload["crystallized_hit"], true);
+    assert_eq!(run2_payload["saved_hit"], true);
     assert_eq!(run2_payload["plumbing_tokens"], 0);
     #[cfg(all(target_os = "linux", feature = "sandbox"))]
     assert_eq!(run2_payload["sandbox"], "FullyEnforced");
 
     drop(stdin);
     let status = child.wait().expect("wait for forthix mcp");
+    assert!(status.success());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_mcp_zero_flag_defaults_to_dot_forthix_words_sqlite() {
+    let (root, repo, _policy_path, _fixture_path, _db_path) = setup_mcp_workspace();
+
+    // Launch `forthix mcp` with ZERO flags inside the workspace
+    let mut child = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zero-flag forthix mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let init = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "zero-flag", "version": "1.0" }
+            }
+        }),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "forthix");
+
+    // Save a simple verified workflow with zero flags -> writes `<repo>/.forthix/words.sqlite`
+    let run1 = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "forthix_run",
+                "arguments": {
+                    "code": "# requires: fs\n\"hello zero-flag\" \"reports/zero.md\" fs.WRITE",
+                    "intent": "Write zero-flag greeting report"
+                }
+            }
+        }),
+    );
+    let run1_payload: Value =
+        serde_json::from_str(run1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(run1_payload["ok"], true);
+    assert_eq!(run1_payload["saved_hit"], false);
+    assert!(run1_payload["saved_id"].as_i64().is_some());
+    assert!(repo.join(".forthix/words.sqlite").exists());
+    assert!(repo.join("reports/zero.md").exists());
+
+    // Replay by intent alone from default `.forthix/words.sqlite`
+    let run2 = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "forthix_run",
+                "arguments": { "intent": "zero-flag greeting report" }
+            }
+        }),
+    );
+    let run2_payload: Value =
+        serde_json::from_str(run2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(run2_payload["ok"], true);
+    assert_eq!(run2_payload["saved_hit"], true);
+    assert_eq!(run2_payload["plumbing_tokens"], 0);
+
+    drop(stdin);
+    let status = child.wait().expect("wait for zero-flag forthix mcp");
     assert!(status.success());
 
     let _ = fs::remove_dir_all(&root);

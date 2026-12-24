@@ -32,7 +32,7 @@ The core interpreter is deliberately **synchronous** — words execute on the ca
 
 ## `forthix` CLI & MCP server
 
-Enable the `cli` feature (which includes `sandbox` and SQLite FTS5 `crystallize`):
+Enable the `cli` feature (which includes Linux `Landlock` sandboxing and the local SQLite saved-word store) for the **compose → verify → define / save → publish** workflow:
 
 ```bash
 # Static pre-flight verification against a TOML policy
@@ -41,15 +41,16 @@ cargo run --features cli --bin forthix -- verify workflow.forthic --policy polic
 # Dry-run plan preview (0 disk mutations)
 cargo run --features cli --bin forthix -- plan workflow.forthic --policy policy.toml
 
-# Verify -> Linux Landlock -> Execute -> Per-Run Receipt (+ optional SQLite crystallization)
+# Verify -> Linux Landlock -> Execute -> Per-Run Receipt (+ optional saved word/workflow)
 cargo run --features cli --bin forthix -- run workflow.forthic --policy policy.toml \
-  --crystallize-db .forthix.sqlite --intent "Weekly release briefing"
+  --store .forthix/words.sqlite --intent "Weekly release briefing"
 
 # Self-contained offline V1–V4 demo
 cargo run --features cli --bin forthix -- demo
 
-# Drop-in stdio JSON-RPC 2.0 MCP server (exposes forthix_vocab, forthix_verify, forthix_run)
-cargo run --features cli --bin forthix -- mcp --policy policy.toml
+# Zero-flag drop-in stdio JSON-RPC 2.0 MCP server (exposes forthix_vocab, forthix_verify, forthix_run)
+# Defaults to .forthix/policy.toml (or safe workspace policy) and .forthix/words.sqlite
+claude mcp add forthix -- forthix mcp
 ```
 
 ## Benchmarks & Eval Suite

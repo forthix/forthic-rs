@@ -3,7 +3,7 @@
 //! Subcommands:
 //! - `forthix verify <file> --policy <toml>`
 //! - `forthix plan   <file> --policy <toml>`
-//! - `forthix run    <file> --policy <toml> [--crystallize-db <path> --intent <text>]`
+//! - `forthix run    <file> --policy <toml> [--store <path> --intent <text>]`
 //! - `forthix demo`
 
 use clap::{Parser, Subcommand};
@@ -90,10 +90,10 @@ enum Commands {
         /// Optional GitHub issues JSON fixture path for offline replay
         #[arg(long)]
         fixture: Option<PathBuf>,
-        /// Optional SQLite crystallization store path
-        #[arg(long)]
-        crystallize_db: Option<PathBuf>,
-        /// Natural-language intent label when crystallizing the verified pipeline
+        /// Optional SQLite store path for saved words/workflows
+        #[arg(long = "store", alias = "crystallize-db")]
+        store: Option<PathBuf>,
+        /// Natural-language intent label when saving the verified word/workflow
         #[arg(long)]
         intent: Option<String>,
         /// Skip Linux Landlock enforcement (for environments without kernel Landlock)
@@ -111,18 +111,18 @@ enum Commands {
     },
     /// Run a drop-in stdio JSON-RPC 2.0 MCP server exposing forthix_vocab, forthix_verify, forthix_run
     Mcp {
-        /// Path to the policy TOML file
+        /// Optional path to the policy TOML file (defaults to .forthix/policy.toml, policy.toml, or a safe workspace policy)
         #[arg(long)]
-        policy: PathBuf,
+        policy: Option<PathBuf>,
         /// Repository / workspace root (defaults to ".")
         #[arg(long)]
         repo: Option<PathBuf>,
         /// Optional GitHub issues JSON fixture path for offline replay
         #[arg(long)]
         fixture: Option<PathBuf>,
-        /// Optional SQLite crystallization store path for 0-token repeat runs
-        #[arg(long)]
-        crystallize_db: Option<PathBuf>,
+        /// SQLite store path for saved words/workflows (defaults to <repo>/.forthix/words.sqlite)
+        #[arg(long = "store", alias = "crystallize-db")]
+        store: Option<PathBuf>,
         /// Skip Linux Landlock enforcement
         #[arg(long)]
         no_sandbox: bool,
@@ -151,7 +151,7 @@ fn main() -> ExitCode {
             policy,
             repo,
             fixture,
-            crystallize_db,
+            store,
             intent,
             no_sandbox,
             json,
@@ -160,7 +160,7 @@ fn main() -> ExitCode {
             &policy,
             repo.as_deref(),
             fixture.as_deref(),
-            crystallize_db.as_deref(),
+            store.as_deref(),
             intent.as_deref(),
             no_sandbox,
             json,
@@ -170,13 +170,13 @@ fn main() -> ExitCode {
             policy,
             repo,
             fixture,
-            crystallize_db,
+            store,
             no_sandbox,
         } => cmd_mcp(
-            &policy,
+            policy.as_deref(),
             repo.as_deref(),
             fixture.as_deref(),
-            crystallize_db.as_deref(),
+            store.as_deref(),
             no_sandbox,
         ),
     }
@@ -469,7 +469,7 @@ struct RunReceipt {
     steps: usize,
     llm_calls: usize,
     plumbing_tokens: usize,
-    crystallized_id: Option<i64>,
+    saved_id: Option<i64>,
     actions: Vec<String>,
     trace: Vec<TraceEvent>,
 }
@@ -480,7 +480,7 @@ fn cmd_run(
     policy_path: &Path,
     repo: Option<&Path>,
     fixture: Option<&Path>,
-    crystallize_db: Option<&Path>,
+    store_path: Option<&Path>,
     intent: Option<&str>,
     no_sandbox: bool,
     json_out: bool,
@@ -574,22 +574,27 @@ fn cmd_run(
         }
         Ok((report, sandbox_status, steps, llm_calls, events)) => {
             let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let mut crystallized_id = None;
-            if let Some(db_path) = crystallize_db {
+            let mut saved_id = None;
+            if let Some(db_path) = store_path {
                 let intent_label = intent.map(ToString::to_string).unwrap_or_else(|| {
                     file.file_stem()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("forthic-pipeline")
+                        .unwrap_or("forthic-workflow")
                         .to_string()
                 });
                 let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
+                if let Some(parent) = db_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
                 match CrystallizeStore::open(db_path)
                     .and_then(|s| s.save(&intent_label, &vocabs, &script, &report.capabilities))
                 {
-                    Ok(id) => crystallized_id = Some(id),
+                    Ok(id) => saved_id = Some(id),
                     Err(e) => {
                         eprintln!(
-                            "{} failed saving to crystallize store: {e}",
+                            "{} failed saving word/workflow to store: {e}",
                             "warning:".yellow().bold()
                         );
                     }
@@ -609,7 +614,7 @@ fn cmd_run(
                     steps,
                     llm_calls,
                     plumbing_tokens: 0,
-                    crystallized_id,
+                    saved_id,
                     actions,
                     trace: events,
                 };
@@ -621,7 +626,7 @@ fn cmd_run(
                     SandboxStatus::NotEnforced => "NOT ENFORCED".yellow().to_string(),
                     SandboxStatus::Unsupported => "UNSUPPORTED (non-Linux)".dimmed().to_string(),
                 };
-                let cryst_label = match crystallized_id {
+                let saved_label = match saved_id {
                     Some(id) => format!("✓ (id={id})").green().bold().to_string(),
                     None => "—".dimmed().to_string(),
                 };
@@ -635,7 +640,7 @@ fn cmd_run(
                     ("Landlock", sandbox_label),
                     ("Duration", format!("{duration_ms:.1} ms")),
                     ("LLM", llm_label),
-                    ("Crystallized", cryst_label),
+                    ("Saved", saved_label),
                 ];
                 for (idx, act) in actions.iter().enumerate() {
                     rows.push((if idx == 0 { "Receipt" } else { "" }, format!("• {act}")));
@@ -656,7 +661,7 @@ fn cmd_run(
 struct DemoSummary {
     ok: bool,
     v1_summary: String,
-    v1_crystallized_hits: u64,
+    v1_saved_hits: u64,
     v2_blocked_summary: String,
     v2_kernel_eacces_verified: bool,
     v3_summary: String,
@@ -850,7 +855,7 @@ TO-JSON "reports/high-priority.json" fs.WRITE
         let summary = DemoSummary {
             ok: true,
             v1_summary: v1_report.summary,
-            v1_crystallized_hits: v1_hits,
+            v1_saved_hits: v1_hits,
             v2_blocked_summary: v2_report.summary,
             v2_kernel_eacces_verified: v2_kernel_eacces,
             v3_summary: v3_report.summary,
@@ -862,7 +867,7 @@ TO-JSON "reports/high-priority.json" fs.WRITE
         print_box(
             "forthix demo — Offline V1–V4 Showcase",
             &[
-                ("V1 Hero", format!("{} (crystallized hits={v1_hits}, 0 plumbing tokens)", v1_report.summary)),
+                ("V1 Hero", format!("{} (saved word hits={v1_hits}, 0 plumbing tokens)", v1_report.summary)),
                 ("V2 Trifecta", format!("{} | Kernel EACCES on canary: {}", v2_report.summary, if v2_kernel_eacces { "VERIFIED ✓" } else { "SKIPPED (non-Linux)" })),
                 ("V3 Ad-hoc", format!("{} -> filtered priority:high JSON ({} bytes)", v3_report.summary, v3_json.len())),
                 ("V4 Plan", format!("dry-run preview captured {} planned action(s), 0 disk mutations", v4_actions.len())),
@@ -877,21 +882,65 @@ TO-JSON "reports/high-priority.json" fs.WRITE
 // Subcommand 5: `forthix mcp` (Stdio MCP Server)
 // ========================================
 
+fn default_workspace_policy(repo_dir: &Path) -> Policy {
+    let write_dir = if repo_dir == Path::new(".") {
+        PathBuf::from("reports/")
+    } else {
+        repo_dir.join("reports")
+    };
+    Policy::new()
+        .with_module("git")
+        .with_module("github")
+        .with_module("fs")
+        .with_module("llm")
+        .with_capability(Capability::FsRead(repo_dir.to_path_buf()))
+        .with_capability(Capability::FsWrite(write_dir))
+        .with_capability(Capability::Net("api.github.com".to_string()))
+        .with_capability(Capability::LlmAsk)
+        .with_capability(Capability::ProcessExec("git".to_string()))
+}
+
 fn cmd_mcp(
-    policy_path: &Path,
+    policy_path: Option<&Path>,
     repo: Option<&Path>,
     fixture: Option<&Path>,
-    crystallize_db: Option<&Path>,
+    store: Option<&Path>,
     no_sandbox: bool,
 ) -> ExitCode {
-    let policy = match load_policy(policy_path) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("forthix mcp error: {e}");
-            return ExitCode::from(2);
+    let repo_dir = repo.unwrap_or_else(|| Path::new(".")).to_path_buf();
+    let policy = match policy_path {
+        Some(p) => match load_policy(p) {
+            Ok(pol) => pol,
+            Err(e) => {
+                eprintln!("forthix mcp error: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        None => {
+            let dot_policy = repo_dir.join(".forthix/policy.toml");
+            let root_policy = repo_dir.join("policy.toml");
+            let candidate = if dot_policy.exists() {
+                Some(dot_policy)
+            } else if root_policy.exists() {
+                Some(root_policy)
+            } else {
+                None
+            };
+            match candidate {
+                Some(p) => match load_policy(&p) {
+                    Ok(pol) => pol,
+                    Err(e) => {
+                        eprintln!("forthix mcp error: {e}");
+                        return ExitCode::from(2);
+                    }
+                },
+                None => default_workspace_policy(&repo_dir),
+            }
         }
     };
-    let repo_dir = repo.unwrap_or_else(|| Path::new(".")).to_path_buf();
+    let store_path: PathBuf = store
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| repo_dir.join(".forthix/words.sqlite"));
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -975,7 +1024,7 @@ fn cmd_mcp(
                         &repo_dir,
                         fixture,
                         &policy,
-                        crystallize_db,
+                        Some(store_path.as_path()),
                         no_sandbox,
                         &args,
                     ),
@@ -1035,12 +1084,12 @@ fn mcp_tool_definitions() -> serde_json::Value {
         },
         {
             "name": "forthix_run",
-            "description": "Verify, enforce Linux Landlock, execute a Forthic v1.0 pipeline (or replay a crystallized pipeline by intent), and return a structured Per-Run Receipt.",
+            "description": "Verify, enforce Linux Landlock, execute a Forthic v1.0 workflow (or replay a saved word/workflow by intent), and return a structured Per-Run Receipt.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "code": { "type": "string", "description": "Forthic v1.0 script to execute (optional if intent hits CrystallizeStore)" },
-                    "intent": { "type": "string", "description": "Natural-language intent for crystallization lookup/save" },
+                    "code": { "type": "string", "description": "Forthic v1.0 script to execute (optional if intent matches a saved word/workflow)" },
+                    "intent": { "type": "string", "description": "Natural-language intent for saved word/workflow lookup or save" },
                     "dry_run": { "type": "boolean", "description": "Preview planned writes/LLM calls without touching disk" }
                 }
             }
@@ -1119,7 +1168,7 @@ fn mcp_tool_run(
     repo: &Path,
     fixture: Option<&Path>,
     policy: &Policy,
-    crystallize_db: Option<&Path>,
+    store_path: Option<&Path>,
     no_sandbox: bool,
     args: &serde_json::Value,
 ) -> (serde_json::Value, bool) {
@@ -1128,14 +1177,19 @@ fn mcp_tool_run(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     let intent = args.get("intent").and_then(serde_json::Value::as_str);
-    let mut crystallized_hit = false;
-    let mut crystallized_id: Option<i64> = None;
+    let mut saved_hit = false;
+    let mut saved_id: Option<i64> = None;
 
-    // Resolve code: explicit `code`, or 0-token lookup from CrystallizeStore by `intent`.
+    // Resolve code: explicit `code`, or 0-token lookup of a saved word/workflow by `intent`.
     let code = match args.get("code").and_then(serde_json::Value::as_str) {
         Some(c) if !c.trim().is_empty() => c.to_string(),
-        _ => match (intent, crystallize_db) {
+        _ => match (intent, store_path) {
             (Some(intent_q), Some(db_path)) => {
+                if let Some(parent) = db_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
                 match CrystallizeStore::open(db_path)
                     .and_then(|s| s.lookup(intent_q, &policy.modules, 1))
                 {
@@ -1144,22 +1198,22 @@ fn mcp_tool_run(
                         if let Ok(s) = CrystallizeStore::open(db_path) {
                             let _ = s.record_hit(entry.id);
                         }
-                        crystallized_hit = true;
-                        crystallized_id = Some(entry.id);
+                        saved_hit = true;
+                        saved_id = Some(entry.id);
                         entry.forthic_pipeline
                     }
                     Ok(_) => {
                         return (
                             serde_json::json!({
                                 "ok": false,
-                                "error": format!("No crystallized pipeline matched intent '{intent_q}' within allowed modules")
+                                "error": format!("No saved word/workflow matched intent '{intent_q}' within allowed modules")
                             }),
                             true,
                         );
                     }
                     Err(e) => {
                         return (
-                            serde_json::json!({ "ok": false, "error": format!("Crystallize lookup failed: {e}") }),
+                            serde_json::json!({ "ok": false, "error": format!("Saved word store lookup failed: {e}") }),
                             true,
                         );
                     }
@@ -1167,7 +1221,7 @@ fn mcp_tool_run(
             }
             _ => {
                 return (
-                    serde_json::json!({ "ok": false, "error": "Provide 'code' (or 'intent' with --crystallize-db)" }),
+                    serde_json::json!({ "ok": false, "error": "Provide 'code' (or 'intent' with --store)" }),
                     true,
                 );
             }
@@ -1230,14 +1284,19 @@ fn mcp_tool_run(
             true,
         ),
         Ok(Ok((report, sandbox, steps, llm_calls, stack_top, events))) => {
-            if !dry_run && !crystallized_hit {
-                if let (Some(intent_label), Some(db_path)) = (intent, crystallize_db) {
+            if !dry_run && !saved_hit {
+                if let (Some(intent_label), Some(db_path)) = (intent, store_path) {
                     let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
+                    if let Some(parent) = db_path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                    }
                     if let Ok(store) = CrystallizeStore::open(db_path) {
                         if let Ok(id) =
                             store.save(intent_label, &vocabs, &code, &report.capabilities)
                         {
-                            crystallized_id = Some(id);
+                            saved_id = Some(id);
                         }
                     }
                 }
@@ -1255,8 +1314,8 @@ fn mcp_tool_run(
                     "steps": steps,
                     "llm_calls": llm_calls,
                     "plumbing_tokens": 0,
-                    "crystallized_hit": crystallized_hit,
-                    "crystallized_id": crystallized_id,
+                    "saved_hit": saved_hit,
+                    "saved_id": saved_id,
                     "stack_top": stack_top,
                     "actions": actions,
                 }),
