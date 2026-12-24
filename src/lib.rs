@@ -20,6 +20,7 @@ pub mod module;
 pub mod modules;
 pub mod policy;
 pub mod sandbox;
+pub mod telemetry;
 pub mod tokenizer;
 pub mod utils;
 pub mod verify;

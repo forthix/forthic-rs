@@ -534,3 +534,96 @@ fn test_mcp_zero_flag_defaults_to_dot_forthix_words_sqlite() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_mcp_sampling_capability_routes_llm_ask_over_stdio() {
+    let (root, repo, _policy_path, _fixture_path, _db_path) = setup_mcp_workspace();
+
+    let mut child = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn forthix mcp for sampling test");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    // Advertise `capabilities.sampling` during initialize
+    let init = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "sampling": {} },
+                "clientInfo": { "name": "sampling-client", "version": "1.0" }
+            }
+        }),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "forthix");
+
+    // Send `forthix_run` that calls `llm.ASK` -> server must send `sampling/createMessage`
+    let run_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "forthix_run",
+            "arguments": {
+                "code": "# requires: fs, llm\n{ .status \"green\" } \"Summarize status\" llm.ASK \"reports/sampled.md\" fs.WRITE"
+            }
+        }
+    });
+    writeln!(stdin, "{run_req}").unwrap();
+    stdin.flush().unwrap();
+
+    // Read outbound `sampling/createMessage` request from server
+    let mut sampling_line = String::new();
+    stdout.read_line(&mut sampling_line).unwrap();
+    let sampling_req: Value = serde_json::from_str(&sampling_line).expect("sampling rpc request");
+    assert_eq!(sampling_req["method"], "sampling/createMessage");
+    assert!(sampling_req["params"].get("tools").is_none());
+    let sampling_id = sampling_req["id"].clone();
+
+    // Reply as the MCP client with sampled text
+    let sampling_resp = json!({
+        "jsonrpc": "2.0",
+        "id": sampling_id,
+        "result": {
+            "role": "assistant",
+            "model": "test-client-model",
+            "content": { "type": "text", "text": "SAMPLED_STATUS_OK" }
+        }
+    });
+    writeln!(stdin, "{sampling_resp}").unwrap();
+    stdin.flush().unwrap();
+
+    // Now read the final `tools/call` response
+    let mut run_line = String::new();
+    stdout.read_line(&mut run_line).unwrap();
+    let run_resp: Value = serde_json::from_str(&run_line).expect("tools/call response");
+    assert_eq!(run_resp["id"], 2);
+    assert_eq!(run_resp["result"]["isError"], false);
+    let payload: Value =
+        serde_json::from_str(run_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["llm_calls"], 1);
+    #[cfg(all(target_os = "linux", feature = "sandbox"))]
+    assert_eq!(payload["sandbox"], "FullyEnforced");
+    assert_eq!(
+        fs::read_to_string(repo.join("reports/sampled.md")).unwrap(),
+        "SAMPLED_STATUS_OK"
+    );
+
+    drop(stdin);
+    let status = child.wait().expect("wait for sampling mcp");
+    assert!(status.success());
+
+    let _ = fs::remove_dir_all(&root);
+}

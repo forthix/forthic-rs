@@ -239,3 +239,85 @@ fn test_forthix_demo_runs_offline_v1_through_v4() {
         .contains("Harden lethal-trifecta"));
     assert!(!json["v4_planned_actions"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn test_telemetry_default_off_and_opt_in_jsonl() {
+    let (root, repo, policy_path, script_path) = setup_cli_workspace("forthix-cli-telemetry");
+    let fixture_path = root.join("issues.json");
+    let fake_home = root.join("home");
+    fs::create_dir_all(&fake_home).unwrap();
+
+    // 1. Default OFF: no telemetry file created under HOME/.local/state/forthix/
+    let out_off = Command::new(forthix_bin())
+        .env("HOME", &fake_home)
+        .env_remove("FORTHIX_TELEMETRY")
+        .env_remove("FORTHIX_TELEMETRY_LOG")
+        .args([
+            "verify",
+            script_path.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run forthix verify with telemetry default off");
+    assert!(out_off.status.success());
+    assert!(
+        !fake_home.join(".local/state/forthix/telemetry.jsonl").exists(),
+        "telemetry must be default OFF"
+    );
+
+    // 2. Opt-in via FORTHIX_TELEMETRY_LOG + FORTHIX_LLM_CMD
+    let telemetry_path = root.join("telemetry.jsonl");
+    let out_on = Command::new(forthix_bin())
+        .env("FORTHIX_TELEMETRY_LOG", &telemetry_path)
+        .env("FORTHIX_LLM_CMD", "printf 'CLI_BACKEND_OK'")
+        .args([
+            "run",
+            script_path.to_str().unwrap(),
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--fixture",
+            fixture_path.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run forthix run with opt-in telemetry and FORTHIX_LLM_CMD");
+    assert!(
+        out_on.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&out_on.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("reports/release-brief.md")).unwrap(),
+        "CLI_BACKEND_OK"
+    );
+
+    let log_text = fs::read_to_string(&telemetry_path).expect("telemetry JSONL created");
+    let lines: Vec<&str> = log_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1);
+    let rec: serde_json::Value = serde_json::from_str(lines[0]).expect("valid JSONL record");
+    assert!(rec["ts"].as_str().is_some());
+    assert_eq!(rec["surface"], "cli");
+    assert_eq!(rec["action"], "run");
+    assert_eq!(rec["ok"], true);
+    assert_eq!(rec["stage"], "run");
+    assert!(rec["error_summary"].is_null());
+    assert!(rec["duration_ms"].as_f64().is_some());
+    assert_eq!(rec["saved_hit"], false);
+    assert!(rec["loc"].as_u64().unwrap() >= 4);
+    assert!(rec["words_used"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str() == Some("llm.ASK")));
+    // Verify no raw file content or prompt text leaked into telemetry
+    assert!(!log_text.contains("CLI_BACKEND_OK"));
+    assert!(!log_text.contains("Draft release notes"));
+
+    let _ = fs::remove_dir_all(&root);
+}

@@ -11,23 +11,26 @@ use colored::Colorize;
 use forthic::crystallize::CrystallizeStore;
 use forthic::module::{InterpreterContext, ModuleWord};
 use forthic::modules::host::{
-    fs_module, git_module, github_module, llm_module, FsHostConfig, GitHostConfig,
-    GithubHostConfig, LlmHostConfig, OpenAiCompatibleBackend,
+    build_sampling_rpc_request, fs_module, git_module, github_module, llm_module,
+    parse_sampling_rpc_response, resolve_env_llm_backend, FsHostConfig, GitHostConfig,
+    GithubHostConfig, LlmBackend, LlmHostConfig, McpSamplingBackend, SamplingRequest,
 };
 use forthic::policy::{
     Capability, CapabilitySet, ExecContext, StackEffect, StackType, TraceEvent, VecTraceSink,
     WordProperties,
 };
 use forthic::sandbox::{enforce_capabilities, SandboxStatus};
+use forthic::telemetry::{count_code_loc, emit_if_enabled, TelemetryEvent};
 use forthic::verify::{format_capability, verify, Policy, VerifyReport};
-use forthic::{ForthicError, Interpreter, Module};
+use forthic::{CompiledProgram, ForthicError, Interpreter, Module};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser)]
@@ -197,20 +200,21 @@ fn load_script(path: &Path) -> Result<String, String> {
 }
 
 fn build_llm_config() -> LlmHostConfig {
-    if let (Ok(url), Ok(key)) = (
-        std::env::var("FORTHIX_LLM_URL"),
-        std::env::var("FORTHIX_LLM_API_KEY"),
-    ) {
-        if !url.trim().is_empty() && !key.trim().is_empty() {
-            let model =
-                std::env::var("FORTHIX_LLM_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string());
-            return LlmHostConfig::new(Arc::new(OpenAiCompatibleBackend::new(url, key, model)));
-        }
-    }
-    LlmHostConfig::mock()
+    resolve_env_llm_backend()
+        .map(LlmHostConfig::new)
+        .unwrap_or_else(LlmHostConfig::mock)
 }
 
 fn build_interpreter(repo: &Path, fixture: Option<&Path>, policy: &Policy) -> Interpreter {
+    build_interpreter_with_llm(repo, fixture, policy, None)
+}
+
+fn build_interpreter_with_llm(
+    repo: &Path,
+    fixture: Option<&Path>,
+    policy: &Policy,
+    llm_override: Option<Arc<dyn LlmBackend>>,
+) -> Interpreter {
     let mut interp = Interpreter::standard("UTC");
 
     // Derive fs read/write paths from policy when provided; fall back to repo + reports/.
@@ -244,11 +248,100 @@ fn build_interpreter(repo: &Path, fixture: Option<&Path>, policy: &Policy) -> In
         None => GithubHostConfig::live(),
     };
 
+    let llm_cfg = match llm_override {
+        Some(b) => LlmHostConfig::new(b),
+        None => build_llm_config(),
+    };
+
     let _ = interp.register_host_module(git_module(GitHostConfig::new(repo)), "git");
     let _ = interp.register_host_module(github_module(gh_cfg), "github");
     let _ = interp.register_host_module(fs_module(fs_cfg), "fs");
-    let _ = interp.register_host_module(llm_module(build_llm_config()), "llm");
+    let _ = interp.register_host_module(llm_module(llm_cfg), "llm");
     interp
+}
+
+fn collect_program_words(program: &CompiledProgram) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for w in &program.words {
+        let name = w.name();
+        if !name.starts_with('<') && seen.insert(name.to_string()) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+fn collect_trace_words(events: &[TraceEvent]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for ev in events {
+        let name = ev.word.as_str();
+        if !name.starts_with('<') && seen.insert(name.to_string()) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Bridge `SamplingRequest`s from a Landlocked worker thread onto an unconfined
+/// `LlmBackend` on the parent thread.
+fn run_proxied_backend_loop(
+    rx: mpsc::Receiver<SamplingRequest>,
+    backend: Arc<dyn LlmBackend>,
+) {
+    for req in rx {
+        let res = backend.complete(&req.data_json, &req.prompt);
+        let _ = req.reply.send(res);
+    }
+}
+
+/// Forward a single `SamplingRequest` over MCP stdio (`sampling/createMessage`).
+fn handle_mcp_sampling_request<I>(
+    req: SamplingRequest,
+    stdin_lines: &mut I,
+    stdout: &mut io::Stdout,
+    sampling_seq: &mut u64,
+) where
+    I: Iterator<Item = io::Result<String>>,
+{
+    *sampling_seq += 1;
+    let rpc_id = format!("sampling-{}", *sampling_seq);
+    let rpc_req = build_sampling_rpc_request(
+        &rpc_id,
+        &req.system_prompt,
+        &req.user_prompt,
+        req.max_tokens,
+    );
+    if writeln!(stdout, "{rpc_req}").is_err() || stdout.flush().is_err() {
+        let _ = req.reply.send(Err("Failed writing MCP sampling request to stdout".to_string()));
+        return;
+    }
+
+    for line_res in stdin_lines.by_ref() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = req.reply.send(Err(format!("Failed reading MCP sampling response: {e}")));
+                return;
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        if val.get("id").and_then(serde_json::Value::as_str) == Some(rpc_id.as_str()) {
+            let _ = req.reply.send(parse_sampling_rpc_response(&val));
+            return;
+        }
+    }
+
+    let _ = req
+        .reply
+        .send(Err("EOF while waiting for MCP sampling/createMessage response".to_string()));
 }
 
 fn print_box(title: &str, rows: &[(&str, String)]) {
@@ -292,6 +385,7 @@ fn cmd_verify(
     fixture: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
+    let started = Instant::now();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
     let policy = match load_policy(policy_path) {
         Ok(p) => p,
@@ -307,24 +401,53 @@ fn cmd_verify(
             return ExitCode::from(2);
         }
     };
+    let loc = count_code_loc(&script);
 
     let interp = build_interpreter(repo_dir, fixture, &policy);
     let program = match interp.compile(&script) {
         Ok(p) => p,
         Err(e) => {
+            let err_str = e.to_string();
+            emit_if_enabled(&TelemetryEvent::new(
+                "cli",
+                "verify",
+                repo_dir,
+                false,
+                "compile",
+                Some(&err_str),
+                started.elapsed().as_secs_f64() * 1000.0,
+                None,
+                false,
+                loc,
+                Vec::new(),
+            ));
             if json_out {
                 println!(
                     "{}",
-                    serde_json::json!({ "ok": false, "stage": "compile", "error": e.to_string() })
+                    serde_json::json!({ "ok": false, "stage": "compile", "error": err_str })
                 );
             } else {
-                eprintln!("{} compile failed: {e}", "BLOCKED:".red().bold());
+                eprintln!("{} compile failed: {err_str}", "BLOCKED:".red().bold());
             }
             return ExitCode::from(1);
         }
     };
 
+    let words_used = collect_program_words(&program);
     let report = verify(&program, &policy);
+    emit_if_enabled(&TelemetryEvent::new(
+        "cli",
+        "verify",
+        repo_dir,
+        report.ok,
+        "verify",
+        if report.ok { None } else { Some(&report.summary) },
+        started.elapsed().as_secs_f64() * 1000.0,
+        None,
+        false,
+        loc,
+        words_used,
+    ));
     if json_out {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else {
@@ -383,6 +506,7 @@ fn cmd_plan(
     fixture: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
+    let started = Instant::now();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
     let policy = match load_policy(policy_path) {
         Ok(p) => p,
@@ -398,18 +522,47 @@ fn cmd_plan(
             return ExitCode::from(2);
         }
     };
+    let loc = count_code_loc(&script);
 
     let mut interp = build_interpreter(repo_dir, fixture, &policy);
     let program = match interp.compile(&script) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{} compile failed: {e}", "BLOCKED:".red().bold());
+            let err_str = e.to_string();
+            emit_if_enabled(&TelemetryEvent::new(
+                "cli",
+                "plan",
+                repo_dir,
+                false,
+                "compile",
+                Some(&err_str),
+                started.elapsed().as_secs_f64() * 1000.0,
+                None,
+                false,
+                loc,
+                Vec::new(),
+            ));
+            eprintln!("{} compile failed: {err_str}", "BLOCKED:".red().bold());
             return ExitCode::from(1);
         }
     };
 
+    let words_used = collect_program_words(&program);
     let report = verify(&program, &policy);
     if !report.ok {
+        emit_if_enabled(&TelemetryEvent::new(
+            "cli",
+            "plan",
+            repo_dir,
+            false,
+            "verify",
+            Some(&report.summary),
+            started.elapsed().as_secs_f64() * 1000.0,
+            None,
+            false,
+            loc,
+            words_used,
+        ));
         if json_out {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         } else {
@@ -423,11 +576,39 @@ fn cmd_plan(
     interp.set_exec_context(ExecContext::new().with_dry_run(true));
 
     if let Err(e) = interp.execute_compiled(&program) {
-        eprintln!("{} dry-run failed: {e}", "error:".red().bold());
+        let err_str = e.to_string();
+        emit_if_enabled(&TelemetryEvent::new(
+            "cli",
+            "plan",
+            repo_dir,
+            false,
+            "run",
+            Some(&err_str),
+            started.elapsed().as_secs_f64() * 1000.0,
+            None,
+            false,
+            loc,
+            words_used,
+        ));
+        eprintln!("{} dry-run failed: {err_str}", "error:".red().bold());
         return ExitCode::from(1);
     }
 
     let events = trace.events();
+    let traced_words = collect_trace_words(&events);
+    emit_if_enabled(&TelemetryEvent::new(
+        "cli",
+        "plan",
+        repo_dir,
+        true,
+        "run",
+        None,
+        started.elapsed().as_secs_f64() * 1000.0,
+        None,
+        false,
+        loc,
+        traced_words,
+    ));
     let planned_actions: Vec<String> = events
         .iter()
         .filter_map(|e| e.detail.as_ref().map(|d| format!("{} -> {d}", e.word)))
@@ -504,12 +685,33 @@ fn cmd_run(
     let fixture_owned = fixture.map(Path::to_path_buf);
     let policy_for_thread = policy.clone();
     let script_for_thread = script.clone();
+    let repo_for_thread = repo_dir.clone();
+    let loc = count_code_loc(&script);
+
+    // If an external LLM backend is configured (HTTP or FORTHIX_LLM_CMD), proxy
+    // `llm.ASK` through the unconfined parent thread so Landlock stays strict on
+    // the execution worker thread.
+    let env_backend = resolve_env_llm_backend();
+    let (llm_proxy_rx, llm_override): (
+        Option<mpsc::Receiver<SamplingRequest>>,
+        Option<Arc<dyn LlmBackend>>,
+    ) = if env_backend.is_some() {
+        let (tx, rx) = mpsc::channel();
+        (Some(rx), Some(Arc::new(McpSamplingBackend::new(tx))))
+    } else {
+        (None, None)
+    };
 
     // Execute compile -> verify -> Landlock -> execute on a dedicated OS thread
-    // so the main CLI thread remains unconfined for optional SQLite crystallization.
-    let started = std::time::Instant::now();
+    // so the main CLI thread remains unconfined for SQLite save, LLM proxy, and telemetry.
+    let started = Instant::now();
     let worker = std::thread::spawn(move || -> Result<(VerifyReport, SandboxStatus, usize, usize, Vec<TraceEvent>), (Option<VerifyReport>, String)> {
-        let mut interp = build_interpreter(&repo_dir, fixture_owned.as_deref(), &policy_for_thread);
+        let mut interp = build_interpreter_with_llm(
+            &repo_for_thread,
+            fixture_owned.as_deref(),
+            &policy_for_thread,
+            llm_override,
+        );
         let program = interp
             .compile(&script_for_thread)
             .map_err(|e| (None, format!("compile failed: {e}")))?;
@@ -542,9 +744,26 @@ fn cmd_run(
         Ok((report, sandbox_status, steps, llm_calls, trace.events()))
     });
 
+    if let (Some(rx), Some(backend)) = (llm_proxy_rx, env_backend) {
+        run_proxied_backend_loop(rx, backend);
+    }
+
     let outcome = match worker.join() {
         Ok(res) => res,
         Err(_) => {
+            emit_if_enabled(&TelemetryEvent::new(
+                "cli",
+                "run",
+                &repo_dir,
+                false,
+                "run",
+                Some("execution worker thread panicked"),
+                started.elapsed().as_secs_f64() * 1000.0,
+                None,
+                false,
+                loc,
+                Vec::new(),
+            ));
             eprintln!("{} execution worker thread panicked", "error:".red().bold());
             return ExitCode::from(1);
         }
@@ -552,6 +771,25 @@ fn cmd_run(
 
     match outcome {
         Err((Some(report), msg)) => {
+            let stage = if !report.ok { "verify" } else { "run" };
+            let err_summary = if !report.ok {
+                report.summary.as_str()
+            } else {
+                msg.as_str()
+            };
+            emit_if_enabled(&TelemetryEvent::new(
+                "cli",
+                "run",
+                &repo_dir,
+                false,
+                stage,
+                Some(err_summary),
+                started.elapsed().as_secs_f64() * 1000.0,
+                None,
+                false,
+                loc,
+                Vec::new(),
+            ));
             if json_out {
                 println!(
                     "{}",
@@ -565,6 +803,19 @@ fn cmd_run(
             ExitCode::from(1)
         }
         Err((None, msg)) => {
+            emit_if_enabled(&TelemetryEvent::new(
+                "cli",
+                "run",
+                &repo_dir,
+                false,
+                "compile",
+                Some(&msg),
+                started.elapsed().as_secs_f64() * 1000.0,
+                None,
+                false,
+                loc,
+                Vec::new(),
+            ));
             if json_out {
                 println!("{}", serde_json::json!({ "ok": false, "error": msg }));
             } else {
@@ -574,6 +825,20 @@ fn cmd_run(
         }
         Ok((report, sandbox_status, steps, llm_calls, events)) => {
             let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let words_used = collect_trace_words(&events);
+            emit_if_enabled(&TelemetryEvent::new(
+                "cli",
+                "run",
+                &repo_dir,
+                true,
+                "run",
+                None,
+                duration_ms,
+                Some(format!("{sandbox_status:?}")),
+                false,
+                loc,
+                words_used,
+            ));
             let mut saved_id = None;
             if let Some(db_path) = store_path {
                 let intent_label = intent.map(ToString::to_string).unwrap_or_else(|| {
@@ -943,9 +1208,12 @@ fn cmd_mcp(
         .unwrap_or_else(|| repo_dir.join(".forthix/words.sqlite"));
 
     let stdin = io::stdin();
+    let mut stdin_lines = stdin.lock().lines();
     let mut stdout = io::stdout();
+    let mut client_supports_sampling = false;
+    let mut sampling_seq: u64 = 0;
 
-    for line_res in stdin.lock().lines() {
+    while let Some(line_res) = stdin_lines.next() {
         let line = match line_res {
             Ok(l) => l,
             Err(_) => break,
@@ -984,18 +1252,24 @@ fn cmd_mcp(
             .unwrap_or_else(|| serde_json::json!({}));
 
         let resp = match method {
-            "initialize" => serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": {} },
-                    "serverInfo": {
-                        "name": "forthix",
-                        "version": env!("CARGO_PKG_VERSION")
+            "initialize" => {
+                client_supports_sampling = params
+                    .pointer("/capabilities/sampling")
+                    .map(|v| !v.is_null())
+                    .unwrap_or(false);
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": { "tools": {} },
+                        "serverInfo": {
+                            "name": "forthix",
+                            "version": env!("CARGO_PKG_VERSION")
+                        }
                     }
-                }
-            }),
+                })
+            }
             "ping" => serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -1018,7 +1292,24 @@ fn cmd_mcp(
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({}));
                 let (payload, is_error) = match name {
-                    "forthix_vocab" => (mcp_tool_vocab(&repo_dir, fixture, &policy), false),
+                    "forthix_vocab" => {
+                        let t0 = Instant::now();
+                        let res = mcp_tool_vocab(&repo_dir, fixture, &policy);
+                        emit_if_enabled(&TelemetryEvent::new(
+                            "mcp",
+                            "vocab",
+                            &repo_dir,
+                            true,
+                            "run",
+                            None,
+                            t0.elapsed().as_secs_f64() * 1000.0,
+                            None,
+                            false,
+                            0,
+                            Vec::new(),
+                        ));
+                        (res, false)
+                    }
                     "forthix_verify" => mcp_tool_verify(&repo_dir, fixture, &policy, &args),
                     "forthix_run" => mcp_tool_run(
                         &repo_dir,
@@ -1026,6 +1317,10 @@ fn cmd_mcp(
                         &policy,
                         Some(store_path.as_path()),
                         no_sandbox,
+                        client_supports_sampling,
+                        &mut stdin_lines,
+                        &mut stdout,
+                        &mut sampling_seq,
                         &args,
                     ),
                     other => (
@@ -1143,35 +1438,74 @@ fn mcp_tool_verify(
     policy: &Policy,
     args: &serde_json::Value,
 ) -> (serde_json::Value, bool) {
+    let t0 = Instant::now();
     let Some(code) = args.get("code").and_then(serde_json::Value::as_str) else {
         return (
             serde_json::json!({ "ok": false, "error": "Missing required argument 'code'" }),
             true,
         );
     };
+    let loc = count_code_loc(code);
     let interp = build_interpreter(repo, fixture, policy);
     let program = match interp.compile(code) {
         Ok(p) => p,
         Err(e) => {
+            let err_str = e.to_string();
+            emit_if_enabled(&TelemetryEvent::new(
+                "mcp",
+                "verify",
+                repo,
+                false,
+                "compile",
+                Some(&err_str),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                None,
+                false,
+                loc,
+                Vec::new(),
+            ));
             return (
-                serde_json::json!({ "ok": false, "stage": "compile", "error": e.to_string() }),
+                serde_json::json!({ "ok": false, "stage": "compile", "error": err_str }),
                 true,
             );
         }
     };
+    let words_used = collect_program_words(&program);
     let report = verify(&program, policy);
     let ok = report.ok;
+    emit_if_enabled(&TelemetryEvent::new(
+        "mcp",
+        "verify",
+        repo,
+        ok,
+        "verify",
+        if ok { None } else { Some(&report.summary) },
+        t0.elapsed().as_secs_f64() * 1000.0,
+        None,
+        false,
+        loc,
+        words_used,
+    ));
     (serde_json::to_value(&report).unwrap(), !ok)
 }
 
-fn mcp_tool_run(
+#[allow(clippy::too_many_arguments)]
+fn mcp_tool_run<I>(
     repo: &Path,
     fixture: Option<&Path>,
     policy: &Policy,
     store_path: Option<&Path>,
     no_sandbox: bool,
+    client_supports_sampling: bool,
+    stdin_lines: &mut I,
+    stdout: &mut io::Stdout,
+    sampling_seq: &mut u64,
     args: &serde_json::Value,
-) -> (serde_json::Value, bool) {
+) -> (serde_json::Value, bool)
+where
+    I: Iterator<Item = io::Result<String>>,
+{
+    let t0 = Instant::now();
     let dry_run = args
         .get("dry_run")
         .and_then(serde_json::Value::as_bool)
@@ -1228,13 +1562,40 @@ fn mcp_tool_run(
         },
     };
 
+    let loc = count_code_loc(&code);
     let repo_owned = repo.to_path_buf();
     let fixture_owned = fixture.map(Path::to_path_buf);
     let policy_owned = policy.clone();
     let code_for_thread = code.clone();
 
+    // 4-tier zero-tools `llm.ASK` resolution:
+    // 1. MCP `sampling/createMessage` (if client advertised `capabilities.sampling`)
+    // 2. OpenAI-compatible HTTP (`FORTHIX_LLM_URL` + `FORTHIX_LLM_API_KEY`)
+    // 3. Human-configured CLI (`FORTHIX_LLM_CMD`)
+    // 4. `DeterministicMockBackend` fallback
+    let env_backend = if client_supports_sampling {
+        None
+    } else {
+        resolve_env_llm_backend()
+    };
+    let use_channel = !dry_run && (client_supports_sampling || env_backend.is_some());
+    let (llm_proxy_rx, llm_override): (
+        Option<mpsc::Receiver<SamplingRequest>>,
+        Option<Arc<dyn LlmBackend>>,
+    ) = if use_channel {
+        let (tx, rx) = mpsc::channel();
+        (Some(rx), Some(Arc::new(McpSamplingBackend::new(tx))))
+    } else {
+        (None, None)
+    };
+
     let worker = std::thread::spawn(move || {
-        let mut interp = build_interpreter(&repo_owned, fixture_owned.as_deref(), &policy_owned);
+        let mut interp = build_interpreter_with_llm(
+            &repo_owned,
+            fixture_owned.as_deref(),
+            &policy_owned,
+            llm_override,
+        );
         let program = interp
             .compile(&code_for_thread)
             .map_err(|e| (None, format!("compile failed: {e}")))?;
@@ -1270,19 +1631,80 @@ fn mcp_tool_run(
         Ok((report, sandbox_status, steps, llm_calls, stack_top, trace.events()))
     });
 
+    if let Some(rx) = llm_proxy_rx {
+        if client_supports_sampling {
+            for req in rx {
+                handle_mcp_sampling_request(req, stdin_lines, stdout, sampling_seq);
+            }
+        } else if let Some(backend) = env_backend {
+            run_proxied_backend_loop(rx, backend);
+        }
+    }
+
     match worker.join() {
-        Err(_) => (
-            serde_json::json!({ "ok": false, "error": "execution worker thread panicked" }),
-            true,
-        ),
-        Ok(Err((Some(report), msg))) => (
-            serde_json::json!({ "ok": false, "error": msg, "verify": report }),
-            true,
-        ),
-        Ok(Err((None, msg))) => (
-            serde_json::json!({ "ok": false, "error": msg }),
-            true,
-        ),
+        Err(_) => {
+            emit_if_enabled(&TelemetryEvent::new(
+                "mcp",
+                "run",
+                repo,
+                false,
+                "run",
+                Some("execution worker thread panicked"),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                None,
+                saved_hit,
+                loc,
+                Vec::new(),
+            ));
+            (
+                serde_json::json!({ "ok": false, "error": "execution worker thread panicked" }),
+                true,
+            )
+        }
+        Ok(Err((Some(report), msg))) => {
+            let stage = if !report.ok { "verify" } else { "run" };
+            let err_summary = if !report.ok {
+                report.summary.as_str()
+            } else {
+                msg.as_str()
+            };
+            emit_if_enabled(&TelemetryEvent::new(
+                "mcp",
+                "run",
+                repo,
+                false,
+                stage,
+                Some(err_summary),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                None,
+                saved_hit,
+                loc,
+                Vec::new(),
+            ));
+            (
+                serde_json::json!({ "ok": false, "error": msg, "verify": report }),
+                true,
+            )
+        }
+        Ok(Err((None, msg))) => {
+            emit_if_enabled(&TelemetryEvent::new(
+                "mcp",
+                "run",
+                repo,
+                false,
+                "compile",
+                Some(&msg),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                None,
+                saved_hit,
+                loc,
+                Vec::new(),
+            ));
+            (
+                serde_json::json!({ "ok": false, "error": msg }),
+                true,
+            )
+        }
         Ok(Ok((report, sandbox, steps, llm_calls, stack_top, events))) => {
             if !dry_run && !saved_hit {
                 if let (Some(intent_label), Some(db_path)) = (intent, store_path) {
@@ -1301,6 +1723,20 @@ fn mcp_tool_run(
                     }
                 }
             }
+            let words_used = collect_trace_words(&events);
+            emit_if_enabled(&TelemetryEvent::new(
+                "mcp",
+                "run",
+                repo,
+                true,
+                "run",
+                None,
+                t0.elapsed().as_secs_f64() * 1000.0,
+                Some(format!("{sandbox:?}")),
+                saved_hit,
+                loc,
+                words_used,
+            ));
             let actions: Vec<String> = events
                 .iter()
                 .filter_map(|e| e.detail.as_ref().map(|d| format!("{} -> {d}", e.word)))
