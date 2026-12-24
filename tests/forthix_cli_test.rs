@@ -383,7 +383,7 @@ fn test_forthix_init_vocab_and_zero_flag_inline_run() {
         String::from_utf8_lossy(&ver_out.stderr)
     );
 
-    // 4. Zero-flag inline `forthix run "fs.RECENT"` -> aligned table on stdout, receipt on stderr
+    // 4. Zero-flag inline `forthix run "fs.RECENT"` -> aligned table on stdout, compact receipt on stderr
     let run_out = Command::new(forthix_bin())
         .current_dir(&repo)
         .args(["run", "fs.RECENT"])
@@ -398,7 +398,30 @@ fn test_forthix_init_vocab_and_zero_flag_inline_run() {
     let stderr_str = String::from_utf8_lossy(&run_out.stderr);
     assert!(stdout_str.contains("name") && stdout_str.contains("mtime"));
     assert!(stdout_str.contains("notes.md"));
-    assert!(stderr_str.contains("Per-Run Receipt"));
+    assert!(stderr_str.contains("✓ VERIFIED"));
+    assert!(!stdout_str.contains("\x1b["), "piped stdout must not contain ANSI escapes");
+    assert!(!stderr_str.contains("\x1b["), "piped stderr must not contain ANSI escapes");
+
+    // 4b. `-v` prints the full boxed Per-Run Receipt on stderr
+    let verbose_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["run", "-v", "fs.RECENT"])
+        .output()
+        .expect("run -v fs.RECENT");
+    assert!(verbose_out.status.success());
+    assert!(String::from_utf8_lossy(&verbose_out.stderr).contains("Per-Run Receipt"));
+
+    // 4c. `forthix demo` human output has zero raw `/tmp/` paths and zero ANSI when piped
+    let demo_human = Command::new(forthix_bin())
+        .args(["demo"])
+        .output()
+        .expect("run forthix demo human");
+    assert!(demo_human.status.success());
+    let demo_str = String::from_utf8_lossy(&demo_human.stdout);
+    assert!(demo_str.contains("Offline Proof"));
+    assert!(demo_str.contains("Lethal Trifecta Exfiltration Attack"));
+    assert!(!demo_str.contains("/tmp/"), "demo output must not leak raw /tmp/ paths");
+    assert!(!demo_str.contains("\x1b["), "piped demo output must not contain ANSI escapes");
 
     // 5. `-q` suppresses receipt on stderr while keeping stdout table
     let quiet_out = Command::new(forthix_bin())

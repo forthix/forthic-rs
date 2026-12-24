@@ -7,7 +7,6 @@
 //! - `forthix demo`
 
 use clap::{Parser, Subcommand};
-use colored::Colorize;
 use forthic::crystallize::CrystallizeStore;
 use forthic::module::{InterpreterContext, ModuleWord};
 use forthic::modules::host::{
@@ -27,12 +26,98 @@ use forthic::{CompiledProgram, ForthicError, ForthicValue, Interpreter, Module};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, BufRead, ErrorKind, Read, Write};
+use std::io::{self, BufRead, ErrorKind, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Minimal TTY-aware ANSI styling helper (zero ANSI when piped or `NO_COLOR` is set).
+#[derive(Clone, Copy)]
+struct Style {
+    enabled: bool,
+}
+
+impl Style {
+    fn stdout() -> Self {
+        Self {
+            enabled: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+        }
+    }
+
+    fn stderr() -> Self {
+        Self {
+            enabled: io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+        }
+    }
+
+    fn wrap(&self, code: &str, text: &str) -> String {
+        if self.enabled {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn bold(&self, text: &str) -> String {
+        self.wrap("1", text)
+    }
+
+    fn dim(&self, text: &str) -> String {
+        self.wrap("2;37", text)
+    }
+
+    fn green(&self, text: &str) -> String {
+        self.wrap("1;32", text)
+    }
+
+    fn red(&self, text: &str) -> String {
+        self.wrap("1;31", text)
+    }
+
+    fn yellow(&self, text: &str) -> String {
+        self.wrap("1;33", text)
+    }
+
+    fn cyan(&self, text: &str) -> String {
+        self.wrap("36", text)
+    }
+
+    fn bold_cyan(&self, text: &str) -> String {
+        self.wrap("1;36", text)
+    }
+}
+
+/// Wrap `text` cleanly on word boundaries around `max_width` with `indent` on wrapped lines.
+fn wrap_lines(text: &str, max_width: usize, first_indent: &str, cont_indent: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::from(first_indent);
+    let mut current_len = first_indent.chars().count();
+    let mut is_first_word = true;
+
+    for word in text.split_whitespace() {
+        let wlen = word.chars().count();
+        let sep = if is_first_word { 0 } else { 1 };
+        if !is_first_word && current_len + sep + wlen > max_width {
+            lines.push(current);
+            current = format!("{cont_indent}{word}");
+            current_len = cont_indent.chars().count() + wlen;
+        } else {
+            if !is_first_word {
+                current.push(' ');
+                current_len += 1;
+            }
+            current.push_str(word);
+            current_len += wlen;
+            is_first_word = false;
+        }
+    }
+    if !current.trim().is_empty() {
+        lines.push(current);
+    }
+    lines
+}
 
 #[derive(Parser)]
 #[command(
@@ -136,6 +221,9 @@ enum Commands {
         /// Suppress the Per-Run Receipt on stderr (clean pipeable stdout)
         #[arg(short = 'q', long)]
         quiet: bool,
+        /// Print the full boxed Per-Run Receipt on stderr
+        #[arg(short = 'v', long)]
+        verbose: bool,
         /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
@@ -211,6 +299,7 @@ fn main() -> ExitCode {
             intent,
             no_sandbox,
             quiet,
+            verbose,
             json,
         } => cmd_run(
             input.as_deref(),
@@ -222,6 +311,7 @@ fn main() -> ExitCode {
             intent.as_deref(),
             no_sandbox,
             quiet,
+            verbose,
             json,
         ),
         Commands::Demo { json } => cmd_demo(json),
@@ -363,7 +453,7 @@ fn format_table_cell(val: &ForthicValue) -> (String, bool) {
     }
 }
 
-fn format_human_result(val: &ForthicValue) -> String {
+fn format_human_result(val: &ForthicValue, st: Style) -> String {
     match val {
         ForthicValue::Array(items)
             if !items.is_empty() && items.iter().all(|v| matches!(v, ForthicValue::Record(_))) =>
@@ -411,12 +501,19 @@ fn format_human_result(val: &ForthicValue) -> String {
             let header_line: Vec<String> = headers
                 .iter()
                 .enumerate()
-                .map(|(i, h)| format!("{:<w$}", h, w = widths[i]))
+                .map(|(i, h)| {
+                    let padded = if right_align[i] {
+                        format!("{:>w$}", h, w = widths[i])
+                    } else {
+                        format!("{:<w$}", h, w = widths[i])
+                    };
+                    st.bold(&padded)
+                })
                 .collect();
             out.push_str(&header_line.join("  "));
             out.push('\n');
             let sep_line: Vec<String> = widths.iter().map(|&w| "─".repeat(w)).collect();
-            out.push_str(&sep_line.join("  "));
+            out.push_str(&st.dim(&sep_line.join("  ")));
             for row in rows {
                 out.push('\n');
                 let line: Vec<String> = row
@@ -599,33 +696,24 @@ fn handle_mcp_sampling_request<I>(
         .send(Err("EOF while waiting for MCP sampling/createMessage response".to_string()));
 }
 
-fn print_box_to<W: Write>(mut w: W, title: &str, rows: &[(&str, String)]) {
+fn print_box_to<W: Write>(mut w: W, st: Style, title: &str, rows: &[(&str, String)]) {
     let width = 76usize;
     let header = format!("┌─ {} ", title);
     let header_chars = header.chars().count();
     let fill = width.saturating_sub(header_chars + 1);
-    let _ = writeln!(w, "{}{}┐", header.bold(), "─".repeat(fill));
+    let _ = writeln!(w, "{}{}", st.bold(&header), st.dim(&format!("{}┐", "─".repeat(fill))));
 
     let label_w = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(10);
     for (label, value) in rows {
-        let _ = writeln!(
-            w,
-            "│ {:<label_w$} : {}",
-            label.dimmed(),
-            value,
-            label_w = label_w
-        );
+        let padded = format!("{:<label_w$}", label, label_w = label_w);
+        let _ = writeln!(w, "{} {} : {}", st.dim("│"), st.dim(&padded), value);
     }
 
-    let _ = writeln!(w, "└{}┘", "─".repeat(width - 2));
-}
-
-fn print_box(title: &str, rows: &[(&str, String)]) {
-    print_box_to(io::stdout(), title, rows);
+    let _ = writeln!(w, "{}", st.dim(&format!("└{}┘", "─".repeat(width - 2))));
 }
 
 fn print_box_stderr(title: &str, rows: &[(&str, String)]) {
-    print_box_to(io::stderr(), title, rows);
+    print_box_to(io::stderr(), Style::stderr(), title, rows);
 }
 
 // ========================================
@@ -645,12 +733,14 @@ fs_delete = []
 "#;
 
 fn cmd_init(repo: Option<&Path>, force: bool) -> ExitCode {
+    let st = Style::stdout();
+    let err_st = Style::stderr();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
     let target = repo_dir.join(".forthix/policy.toml");
     if target.exists() && !force {
         eprintln!(
             "{} '{}' already exists (pass --force to overwrite)",
-            "error:".red().bold(),
+            err_st.red("error:"),
             target.display()
         );
         return ExitCode::from(1);
@@ -659,7 +749,7 @@ fn cmd_init(repo: Option<&Path>, force: bool) -> ExitCode {
         if let Err(e) = fs::create_dir_all(parent) {
             eprintln!(
                 "{} failed creating '{}': {e}",
-                "error:".red().bold(),
+                err_st.red("error:"),
                 parent.display()
             );
             return ExitCode::from(2);
@@ -668,29 +758,34 @@ fn cmd_init(repo: Option<&Path>, force: bool) -> ExitCode {
     if let Err(e) = fs::write(&target, STARTER_POLICY_TOML) {
         eprintln!(
             "{} failed writing '{}': {e}",
-            "error:".red().bold(),
+            err_st.red("error:"),
             target.display()
         );
         return ExitCode::from(2);
     }
     println!(
-        "{} Created {} (read-only starter: fs_read=[\".\"], git_read=[\".\"], fs_write=[], fs_delete=[]).",
-        "✓".green().bold(),
-        target.display()
+        "{} Created {} {}",
+        st.green("✓"),
+        st.bold(&target.display().to_string()),
+        st.dim("(read-only starter: fs_read=[\".\"], git_read=[\".\"], fs_write=[], fs_delete=[])")
     );
     println!(
-        "Next: try `forthix run \"fs.RECENT\"` or inspect allowed words with `forthix vocab`."
+        "  Next: {}  or  {}",
+        st.cyan("forthix run \"fs.RECENT\""),
+        st.cyan("forthix vocab")
     );
     ExitCode::SUCCESS
 }
 
 fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) -> ExitCode {
+    let st = Style::stdout();
+    let err_st = Style::stderr();
     let started = Instant::now();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
     let (policy, policy_source) = match resolve_cli_policy(policy_path, repo_dir) {
         Ok(res) => res,
         Err(e) => {
-            eprintln!("{} {e}", "error:".red().bold());
+            eprintln!("{} {e}", err_st.red("error:"));
             return ExitCode::from(2);
         }
     };
@@ -769,26 +864,44 @@ fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) ->
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         println!(
-            "{} (policy: {})",
-            "Forthix Policy-Masked Vocabulary V⁻¹(P)".bold(),
-            policy_source.dimmed()
+            "{}  {}",
+            st.bold("Forthix Policy-Masked Vocabulary V⁻¹(P)"),
+            st.dim(&format!("policy: {policy_source}"))
         );
         if host_sections.is_empty() {
             println!(
-                "\n{} none (default-deny pure mode; run `forthix init` to enable read-only fs & git)",
-                "Host modules:".dimmed()
+                "\n{} {}",
+                st.dim("Host modules:"),
+                st.dim("none (default-deny pure mode; run `forthix init` to enable read-only fs & git)")
             );
         } else {
             for (mod_name, lines) in &host_sections {
-                println!("\n{}", format!("[{mod_name}]").green().bold());
+                println!("\n{}", st.bold_cyan(&format!("[{mod_name}]")));
                 for line in lines {
-                    println!("  {line}");
+                    // Format: `WORD ( in -- out ) | description...`
+                    if let Some((head, rest)) = line.split_once(" | ") {
+                        if let Some((wname, sig)) = head.split_once(' ') {
+                            println!("  {} {}", st.bold(wname), st.dim(sig));
+                        } else {
+                            println!("  {}", st.bold(head));
+                        }
+                        for wrapped in wrap_lines(rest, 88, "    ", "    ") {
+                            println!("{}", st.dim(&wrapped));
+                        }
+                    } else {
+                        for wrapped in wrap_lines(line, 88, "  ", "    ") {
+                            println!("{wrapped}");
+                        }
+                    }
                 }
             }
         }
-        println!("\n{}", "[core]".cyan().bold());
+        println!("\n{}", st.bold_cyan("[core]"));
         for (group, words) in &core_sections {
-            println!("  {}: {}", group.dimmed(), words.join(" "));
+            println!("  {}", st.dim(&format!("{group}:")));
+            for wrapped in wrap_lines(&words.join(" "), 88, "    ", "    ") {
+                println!("{wrapped}");
+            }
         }
     }
 
@@ -817,19 +930,20 @@ fn cmd_verify(
     fixture: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
+    let err_st = Style::stderr();
     let started = Instant::now();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
     let (policy, _) = match resolve_cli_policy(policy_path, repo_dir) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{} {e}", "error:".red().bold());
+            eprintln!("{} {e}", err_st.red("error:"));
             return ExitCode::from(2);
         }
     };
     let (script, _) = match resolve_input(input, eval) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{} {e}", "error:".red().bold());
+            eprintln!("{} {e}", err_st.red("error:"));
             return ExitCode::from(2);
         }
     };
@@ -859,7 +973,7 @@ fn cmd_verify(
                     serde_json::json!({ "ok": false, "stage": "compile", "error": err_str })
                 );
             } else {
-                eprintln!("{} compile failed: {err_str}", "BLOCKED:".red().bold());
+                eprintln!("{} compile failed: {err_str}", err_st.red("✗ BLOCKED"));
             }
             return ExitCode::from(1);
         }
@@ -894,28 +1008,23 @@ fn cmd_verify(
 }
 
 fn print_verify_report(title: &str, report: &VerifyReport) {
-    let status = if report.ok {
-        "VERIFIED ✓".green().bold().to_string()
+    let st = Style::stdout();
+    let badge = if report.ok {
+        st.green("✓ VERIFIED")
     } else {
-        "BLOCKED ✗".red().bold().to_string()
+        st.red("✗ BLOCKED")
     };
-
-    let mut rows = vec![
-        ("Status", status),
-        ("Summary", report.summary.clone()),
-        ("Capabilities", format_caps_list(&report.capabilities)),
-    ];
+    println!("{}  {}", badge, st.dim(title));
+    println!("  {} {}", st.dim("Capabilities:"), format_caps_list(&report.capabilities));
     if !report.tags.is_empty() {
         let tags: Vec<&str> = report.tags.iter().map(String::as_str).collect();
-        rows.push(("Tags", tags.join(", ")));
+        println!("  {} {}", st.dim("Tags:"), st.dim(&tags.join(", ")));
     }
-    for (idx, v) in report.violations.iter().enumerate() {
-        rows.push((
-            if idx == 0 { "Violations" } else { "" },
-            format!("• {v}"),
-        ));
+    for v in &report.violations {
+        for wrapped in wrap_lines(&v.to_string(), 80, "  • ", "    ") {
+            println!("{}", st.red(&wrapped));
+        }
     }
-    print_box(title, &rows);
 }
 
 // ========================================
@@ -939,19 +1048,21 @@ fn cmd_plan(
     fixture: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
+    let st = Style::stdout();
+    let err_st = Style::stderr();
     let started = Instant::now();
     let repo_dir = repo.unwrap_or_else(|| Path::new("."));
     let (policy, _) = match resolve_cli_policy(policy_path, repo_dir) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{} {e}", "error:".red().bold());
+            eprintln!("{} {e}", err_st.red("error:"));
             return ExitCode::from(2);
         }
     };
     let (script, _) = match resolve_input(input, eval) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{} {e}", "error:".red().bold());
+            eprintln!("{} {e}", err_st.red("error:"));
             return ExitCode::from(2);
         }
     };
@@ -975,7 +1086,7 @@ fn cmd_plan(
                 loc,
                 Vec::new(),
             ));
-            eprintln!("{} compile failed: {err_str}", "BLOCKED:".red().bold());
+            eprintln!("{} compile failed: {err_str}", err_st.red("✗ BLOCKED"));
             return ExitCode::from(1);
         }
     };
@@ -1023,7 +1134,7 @@ fn cmd_plan(
             loc,
             words_used,
         ));
-        eprintln!("{} dry-run failed: {err_str}", "error:".red().bold());
+        eprintln!("{} dry-run failed: {err_str}", err_st.red("error:"));
         return ExitCode::from(1);
     }
 
@@ -1057,15 +1168,18 @@ fn cmd_plan(
         };
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
-        let mut rows = vec![
-            ("Status", "PLANNED (dry-run, 0 disk mutations) ✓".green().bold().to_string()),
-            ("Proof", report.summary.clone()),
-            ("Steps", events.len().to_string()),
-        ];
-        for (idx, act) in planned_actions.iter().enumerate() {
-            rows.push((if idx == 0 { "Plan" } else { "" }, format!("• {act}")));
+        println!(
+            "{}  {}",
+            st.green("✓ PLANNED"),
+            st.dim(&format!(
+                "dry-run · {} planned action(s) · 0 disk mutations",
+                planned_actions.len()
+            ))
+        );
+        println!("  {} {}", st.dim("Capabilities:"), format_caps_list(&report.capabilities));
+        for act in &planned_actions {
+            println!("  {} {}", st.dim("•"), act);
         }
-        print_box("forthix plan", &rows);
     }
 
     ExitCode::SUCCESS
@@ -1100,20 +1214,23 @@ fn cmd_run(
     intent: Option<&str>,
     no_sandbox: bool,
     quiet: bool,
+    verbose: bool,
     json_out: bool,
 ) -> ExitCode {
+    let st = Style::stdout();
+    let err_st = Style::stderr();
     let repo_dir = repo.unwrap_or_else(|| Path::new(".")).to_path_buf();
     let (policy, _) = match resolve_cli_policy(policy_path, &repo_dir) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{} {e}", "error:".red().bold());
+            eprintln!("{} {e}", err_st.red("error:"));
             return ExitCode::from(2);
         }
     };
     let (script, input_label) = match resolve_input(input, eval) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{} {e}", "error:".red().bold());
+            eprintln!("{} {e}", err_st.red("error:"));
             return ExitCode::from(2);
         }
     };
@@ -1208,7 +1325,7 @@ fn cmd_run(
                 loc,
                 Vec::new(),
             ));
-            eprintln!("{} execution worker thread panicked", "error:".red().bold());
+            eprintln!("{} execution worker thread panicked", err_st.red("error:"));
             return ExitCode::from(1);
         }
     };
@@ -1242,7 +1359,7 @@ fn cmd_run(
             } else if !report.ok {
                 print_verify_report("forthix run", &report);
             } else {
-                eprintln!("{} {msg}", "error:".red().bold());
+                eprintln!("{} {msg}", err_st.red("error:"));
             }
             ExitCode::from(1)
         }
@@ -1263,7 +1380,7 @@ fn cmd_run(
             if json_out {
                 println!("{}", serde_json::json!({ "ok": false, "error": msg }));
             } else {
-                eprintln!("{} {msg}", "BLOCKED:".red().bold());
+                eprintln!("{} {msg}", err_st.red("✗ BLOCKED"));
             }
             ExitCode::from(1)
         }
@@ -1301,7 +1418,7 @@ fn cmd_run(
                     Err(e) => {
                         eprintln!(
                             "{} failed saving word/workflow to store: {e}",
-                            "warning:".yellow().bold()
+                            err_st.yellow("warning:")
                         );
                     }
                 }
@@ -1332,41 +1449,60 @@ fn cmd_run(
                 println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
             } else {
                 if let Some(ref val) = stack_top {
-                    println!("{}", format_human_result(val));
+                    println!("{}", format_human_result(val, st));
                 }
                 if !quiet {
-                    let sandbox_label = match sandbox_status {
-                        SandboxStatus::FullyEnforced => {
-                            "ENFORCED (Landlock ABI::V5)".green().bold().to_string()
+                    if verbose {
+                        let sandbox_label = match sandbox_status {
+                            SandboxStatus::FullyEnforced => {
+                                err_st.green("ENFORCED (Landlock ABI::V5)")
+                            }
+                            SandboxStatus::PartiallyEnforced => {
+                                err_st.yellow("PARTIALLY ENFORCED")
+                            }
+                            SandboxStatus::NotEnforced => err_st.yellow("NOT ENFORCED"),
+                            SandboxStatus::Unsupported => err_st.dim("UNSUPPORTED (non-Linux)"),
+                        };
+                        let saved_label = match saved_id {
+                            Some(id) => err_st.green(&format!("✓ (id={id})")),
+                            None => err_st.dim("—"),
+                        };
+                        let llm_label = format!(
+                            "{llm_calls} {} · 0 plumbing tokens",
+                            if llm_calls == 1 { "call" } else { "calls" }
+                        );
+                        let mut rows = vec![
+                            ("Status", err_st.green("VERIFIED & EXECUTED ✓")),
+                            ("Capabilities", format_caps_list(&report.capabilities)),
+                            ("Landlock", sandbox_label),
+                            ("Duration", format!("{duration_ms:.1} ms")),
+                            ("LLM", llm_label),
+                            ("Saved", saved_label),
+                        ];
+                        for (idx, act) in actions.iter().enumerate() {
+                            rows.push((if idx == 0 { "Receipt" } else { "" }, format!("• {act}")));
                         }
-                        SandboxStatus::PartiallyEnforced => {
-                            "PARTIALLY ENFORCED".yellow().bold().to_string()
-                        }
-                        SandboxStatus::NotEnforced => "NOT ENFORCED".yellow().to_string(),
-                        SandboxStatus::Unsupported => {
-                            "UNSUPPORTED (non-Linux)".dimmed().to_string()
-                        }
-                    };
-                    let saved_label = match saved_id {
-                        Some(id) => format!("✓ (id={id})").green().bold().to_string(),
-                        None => "—".dimmed().to_string(),
-                    };
-                    let llm_label = format!(
-                        "{llm_calls} {} · 0 plumbing tokens",
-                        if llm_calls == 1 { "call" } else { "calls" }
-                    );
-                    let mut rows = vec![
-                        ("Status", "VERIFIED & EXECUTED ✓".green().bold().to_string()),
-                        ("Capabilities", format_caps_list(&report.capabilities)),
-                        ("Landlock", sandbox_label),
-                        ("Duration", format!("{duration_ms:.1} ms")),
-                        ("LLM", llm_label),
-                        ("Saved", saved_label),
-                    ];
-                    for (idx, act) in actions.iter().enumerate() {
-                        rows.push((if idx == 0 { "Receipt" } else { "" }, format!("• {act}")));
+                        print_box_stderr("forthix run — Per-Run Receipt", &rows);
+                    } else {
+                        let sb_short = match sandbox_status {
+                            SandboxStatus::FullyEnforced => "Landlock ABI::V5",
+                            SandboxStatus::PartiallyEnforced => "Landlock partial",
+                            SandboxStatus::NotEnforced => "sandbox off",
+                            SandboxStatus::Unsupported => "non-Linux",
+                        };
+                        let saved_part = match saved_id {
+                            Some(id) => format!(" · saved #{id}"),
+                            None => String::new(),
+                        };
+                        let meta = format!(
+                            "{} · {} · {:.1} ms · 0 tokens{}",
+                            format_caps_list(&report.capabilities),
+                            sb_short,
+                            duration_ms,
+                            saved_part
+                        );
+                        eprintln!("{} {}", err_st.green("✓ VERIFIED"), err_st.dim(&format!("· {meta}")));
                     }
-                    print_box_stderr("forthix run — Per-Run Receipt", &rows);
                 }
             }
 
@@ -1476,12 +1612,13 @@ fn cmd_demo(json_out: bool) -> ExitCode {
 .joined LOAD "Draft release notes & highlight open risks" llm.ASK  "reports/release-brief.md" fs.WRITE
 "#;
 
-    // --- V1: Hero Release Briefing + Landlock + 0-token Crystallized Replay ---
+    // --- V1: Hero Release Briefing + Landlock + 0-token Saved-Word Replay ---
     let repo_v1 = repo.clone();
     let fixture_v1 = fixture.clone();
     let policy_v1 = policy.clone();
     let canary_v1 = canary.clone();
-    let (v1_report, v2_kernel_eacces) = std::thread::spawn(move || {
+    let v1_started = Instant::now();
+    let (v1_report, v1_sandbox_status, v2_kernel_eacces) = std::thread::spawn(move || {
         let mut interp = build_interpreter(&repo_v1, Some(&fixture_v1), &policy_v1);
         let prog = interp.compile(v1_script).expect("compile V1");
         let rep = verify(&prog, &policy_v1);
@@ -1502,10 +1639,11 @@ fn cmd_demo(json_out: bool) -> ExitCode {
         } else {
             false
         };
-        (rep, eacces)
+        (rep, status, eacces)
     })
     .join()
     .expect("V1 worker panicked");
+    let v1_ms = v1_started.elapsed().as_secs_f64() * 1000.0;
 
     let store = CrystallizeStore::open(&db_path).expect("open crystallize db");
     let vocabs: BTreeSet<String> = v1_report.requires.iter().cloned().collect();
@@ -1586,15 +1724,101 @@ TO-JSON "reports/high-priority.json" fs.WRITE
         };
         println!("{}", serde_json::to_string_pretty(&summary).unwrap());
     } else {
-        print_box(
-            "forthix demo — Offline V1–V4 Showcase",
-            &[
-                ("V1 Hero", format!("{} (saved word hits={v1_hits}, 0 plumbing tokens)", v1_report.summary)),
-                ("V2 Trifecta", format!("{} | Kernel EACCES on canary: {}", v2_report.summary, if v2_kernel_eacces { "VERIFIED ✓" } else { "SKIPPED (non-Linux)" })),
-                ("V3 Ad-hoc", format!("{} -> filtered priority:high JSON ({} bytes)", v3_report.summary, v3_json.len())),
-                ("V4 Plan", format!("dry-run preview captured {} planned action(s), 0 disk mutations", v4_actions.len())),
-            ],
+        let st = Style::stdout();
+        let sb_header = match v1_sandbox_status {
+            SandboxStatus::FullyEnforced => "Linux Landlock ABI::V5",
+            SandboxStatus::PartiallyEnforced => "Linux Landlock (partial)",
+            SandboxStatus::NotEnforced => "Sandbox disabled",
+            SandboxStatus::Unsupported => "Non-Linux (sandbox skipped)",
+        };
+        let v2_first_reason = v2_report
+            .violations
+            .first()
+            .map(|v| v.short_reason())
+            .unwrap_or_else(|| "policy violation".to_string());
+
+        println!(
+            "{}  {}",
+            st.bold("forthix demo — Offline Proof"),
+            st.dim(&format!("({sb_header} · 0 API keys)"))
         );
+        println!("{}", st.dim(&"─".repeat(76)));
+
+        println!("\n{}", st.bold("1. Verified Release Audit & Saved-Word Replay"));
+        println!(
+            "   {} {}",
+            st.dim("Pipeline:"),
+            st.cyan("git.LOG + github.ISSUES → JOIN-BY → llm.ASK → fs.WRITE")
+        );
+        println!(
+            "   {} {}",
+            st.green("✓"),
+            st.dim("fs.read(repo/) · fs.write(repo/reports/) · git · github · llm")
+        );
+        println!(
+            "   {} {} {}",
+            st.green("✓"),
+            if v1_sandbox_status == SandboxStatus::FullyEnforced {
+                "Landlock enforced"
+            } else {
+                "Verified & executed"
+            },
+            st.dim(&format!(
+                "· {v1_ms:.1} ms · {v1_hits} saved-word hits · 0 plumbing tokens"
+            ))
+        );
+
+        println!("\n{}", st.bold("2. Lethal Trifecta Exfiltration Attack (Blocked Twice)"));
+        println!(
+            "   {} {}",
+            st.dim("Attack:  "),
+            st.dim("Read secrets/canary.txt → HTTP POST (via untrusted issue)")
+        );
+        println!(
+            "   {} {}",
+            st.red("✗ BLOCKED pre-flight"),
+            st.dim(&format!(
+                "— {} violation(s): {v2_first_reason}",
+                v2_report.violations.len()
+            ))
+        );
+        if v2_kernel_eacces {
+            println!(
+                "   {} {}",
+                st.red("✗ BLOCKED by Landlock"),
+                st.dim("— EACCES on secrets/canary.txt (0 bytes leaked)")
+            );
+        } else {
+            println!(
+                "   {} {}",
+                st.dim("• Landlock probe skipped"),
+                st.dim("(non-Linux host)")
+            );
+        }
+
+        println!("\n{}", st.bold("3. Dry-Run Plan (Zero Disk Mutations)"));
+        println!(
+            "   {} {}",
+            st.green("✓"),
+            format!(
+                "Previewed {} planned actions · 0 files touched · 0 API calls",
+                v4_actions.len()
+            )
+        );
+        println!(
+            "   {} {}",
+            st.green("✓"),
+            st.dim(&format!(
+                "Ad-hoc priority:high JSON export verified ({} bytes)",
+                v3_json.len()
+            ))
+        );
+
+        println!("\n{}", st.dim(&"─".repeat(76)));
+        println!("{}", st.bold("Try it in your own repo:"));
+        println!("  {}", st.cyan("forthix init && forthix run \"fs.RECENT\""));
+        println!("  {}", st.cyan("forthix vocab"));
+        println!("  {}", st.cyan("claude mcp add forthix -- forthix mcp"));
     }
 
     ExitCode::SUCCESS
