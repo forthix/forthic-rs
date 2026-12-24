@@ -86,4 +86,4 @@ cargo clippy --all-features --all-targets -- -D warnings
 
 ## License
 
-MIT
+BSD-2-Clause (see [LICENSE](./LICENSE))
