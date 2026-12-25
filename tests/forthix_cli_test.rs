@@ -543,15 +543,23 @@ NONEMPTY-RECENT
     assert!(stderr2.contains("BLOCKED"), "expected BLOCKED on stderr, got: {stderr2}");
     assert!(stdout2.contains("[0] Int  5"), "stack should remain untouched: {stdout2}");
 
-    // 3. `/doc /save`, `/try` (leaves real stack untouched) + `/commit`, and `/redo <variant>`
+    // 3. Transactional nestable `/try`, `/0`, `/redo`, `/commit`, and `/discard`
     let ergonomics_script = "\
 /doc /save
-[ 1 2 3 4 5 ]
-/try ( 3 > ) FILTER
-/stack
-/commit
-/redo ( 4 > ) FILTER
+/doc /discard
+fs.RECENT
+/try ( .size GET 0 > ) FILTER
 /0
+/redo ( .size GET 5 > ) FILTER
+/commit
+/try [ 99 ]
+/discard
+/try ( 0 + ) MAP
+/try 100
+/discard
+/try 200
+/commit
+/commit
 /quit
 ";
     let mut child3 = Command::new(forthix_bin())
@@ -560,7 +568,7 @@ NONEMPTY-RECENT
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn forthix repl for try/commit/redo test");
+        .expect("spawn forthix repl for transactional try/commit/discard test");
     child3
         .stdin
         .take()
@@ -575,15 +583,18 @@ NONEMPTY-RECENT
         String::from_utf8_lossy(&out3.stderr)
     );
     let stdout3 = String::from_utf8_lossy(&out3.stdout);
-    // `/doc /save` prints usage and example
+    // `/doc /save` and `/doc /discard`
     assert!(stdout3.contains("/save <NAME> [intent...]"));
-    // `/try` shows `[try 0]` preview (`[4,5]`), while `/stack` right after still shows `List(5)`
-    assert!(stdout3.contains("[try 0] List(2)"));
-    assert!(stdout3.contains("✓ TRY (dry-run)"));
-    assert!(stdout3.contains("[0] List(5)"));
-    // `/commit` applies `( 3 > ) FILTER` -> `List(2)`, then `/redo ( 4 > ) FILTER` replaces it -> `List(1)` (`[5]`)
-    assert!(stdout3.contains("[0] List(2)"));
-    assert!(stdout3.contains("[0] List(1)"));
+    assert!(stdout3.contains("Discard the active /try branch"));
+    // `/try` -> `/0` renders table -> `/redo` updates trial -> `/commit` replays live
+    assert!(stdout3.contains("[try 0] List(1)"));
+    assert!(stdout3.contains("nonempty.md"));
+    assert!(stdout3.contains("✓ COMMITTED"));
+    // `/try` -> `/discard` restores stack
+    assert!(stdout3.contains("Discarded /try branch — restored stack."));
+    // Nested `/try` -> `/try` -> `/commit` merges into parent (depth 1), then `/commit` replays live
+    assert!(stdout3.contains("✓ MERGED"));
+    assert!(stdout3.contains("[0] Int  200"));
 
     let _ = fs::remove_dir_all(&root);
 }
