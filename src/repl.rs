@@ -18,20 +18,138 @@ use rustyline::{Context, Helper};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+/// Structured documentation for an outer-host `/slash` meta-command.
+#[derive(Debug, Clone, Copy)]
+pub struct SlashDoc {
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub description: &'static str,
+    pub example: &'static str,
+}
+
 /// Outer-host `/slash` meta-commands available in the interactive REPL.
+pub const SLASH_DOCS: &[SlashDoc] = &[
+    SlashDoc {
+        name: "/0",
+        usage: "/<n>",
+        description: "Non-destructively zoom into stack item n (0 = top of stack) using the aligned table / JSON / text renderer.",
+        example: "/0",
+    },
+    SlashDoc {
+        name: "/1",
+        usage: "/1",
+        description: "Non-destructively zoom into stack item 1 (second item from top of stack).",
+        example: "/1",
+    },
+    SlashDoc {
+        name: "/show",
+        usage: "/show <n>",
+        description: "Non-destructively zoom into stack item n (same as /<n>).",
+        example: "/show 0",
+    },
+    SlashDoc {
+        name: "/stack",
+        usage: "/stack",
+        description: "Show all items currently on the persistent stack with [0]..[N-1] indices.",
+        example: "/stack",
+    },
+    SlashDoc {
+        name: "/vocab",
+        usage: "/vocab",
+        description: "Print the policy-masked vocabulary V⁻¹(P) allowed by the active policy.",
+        example: "/vocab",
+    },
+    SlashDoc {
+        name: "/doc",
+        usage: "/doc <WORD | /cmd>",
+        description: "Print full signature, description, options, capabilities, and examples for a policy-allowed word or /slash command.",
+        example: "/doc fs.RECENT  |  /doc /save",
+    },
+    SlashDoc {
+        name: "/try",
+        usage: "/try <expr>",
+        description: "Verify and run <expr> in dry-run mode against a cloned copy of the stack (0 disk mutations, 0 LLM calls, real stack untouched). Use /commit to apply.",
+        example: "/try ( .size GET 0 > ) FILTER",
+    },
+    SlashDoc {
+        name: "/commit",
+        usage: "/commit",
+        description: "Run the last /try expression for real on the live persistent stack.",
+        example: "/commit",
+    },
+    SlashDoc {
+        name: "/redo",
+        usage: "/redo [expr]",
+        description: "Undo the last Forthic turn and run <expr> in its place (bare /redo pre-fills the previous line in TTY mode; Tab after `/redo ` completes it).",
+        example: "/redo ( .size GET 100 > ) FILTER",
+    },
+    SlashDoc {
+        name: "/save",
+        usage: "/save <NAME> [intent...]",
+        description: "Verify and save all recorded Forthic lines since /clear as a reusable word in .forthix/words.sqlite and register it live.",
+        example: "/save NONEMPTY-RECENT Find non-empty recent files",
+    },
+    SlashDoc {
+        name: "/undo",
+        usage: "/undo",
+        description: "Restore the previous turn's stack snapshot and drop the last recorded Forthic line.",
+        example: "/undo",
+    },
+    SlashDoc {
+        name: "/clear",
+        usage: "/clear",
+        description: "Clear the persistent stack and recorded pipeline history.",
+        example: "/clear",
+    },
+    SlashDoc {
+        name: "/help",
+        usage: "/help",
+        description: "Show all REPL /slash meta-commands and quick tips.",
+        example: "/help",
+    },
+    SlashDoc {
+        name: "/quit",
+        usage: "/quit",
+        description: "Exit the interactive REPL cleanly (Ctrl-D / EOF also exits).",
+        example: "/quit",
+    },
+];
+
+/// Outer-host `/slash` meta-commands `(name, short_description)` for listings.
 pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/0", "Zoom into top stack item (same as /show 0)"),
     ("/1", "Zoom into stack item 1"),
     ("/show", "Zoom into stack item <n> (/show 0)"),
     ("/stack", "Show all stack items with indices"),
     ("/vocab", "Print policy-masked vocabulary V⁻¹(P)"),
-    ("/doc", "Show full signature, options, caps & examples for <WORD>"),
+    ("/doc", "Show docs for <WORD> or </cmd>"),
+    ("/try", "Dry-run <expr> on a cloned stack (0 side effects)"),
+    ("/commit", "Run the last /try expression on the live stack"),
+    ("/redo", "Undo last turn and run variant [expr] (Tab completes last line)"),
     ("/save", "Verify & save composed lines as <NAME> [intent...]"),
     ("/undo", "Restore previous turn's stack and drop last line"),
     ("/clear", "Clear stack and recorded pipeline lines"),
     ("/help", "Show REPL commands and tips"),
     ("/quit", "Exit the REPL"),
 ];
+
+/// Look up documentation for a `/slash` meta-command (accepts with or without leading `/`).
+pub fn get_slash_doc(query: &str) -> Option<&'static SlashDoc> {
+    let normalized = query.trim().to_ascii_lowercase();
+    let with_slash = if normalized.starts_with('/') {
+        normalized
+    } else {
+        format!("/{normalized}")
+    };
+    if with_slash
+        .strip_prefix('/')
+        .map(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(false)
+    {
+        return SLASH_DOCS.iter().find(|d| d.name == "/0");
+    }
+    SLASH_DOCS.iter().find(|d| d.name == with_slash)
+}
 
 /// Metadata for a single policy-allowed word in the REPL helper.
 #[derive(Debug, Clone)]
@@ -132,6 +250,7 @@ fn word_to_info(word: &dyn Word) -> ReplWordInfo {
 pub struct ReplHelper {
     words: BTreeMap<String, ReplWordInfo>,
     color_hints: bool,
+    last_forthic_line: Option<String>,
 }
 
 impl ReplHelper {
@@ -178,7 +297,16 @@ impl ReplHelper {
             }
         }
 
-        Self { words, color_hints }
+        Self {
+            words,
+            color_hints,
+            last_forthic_line: None,
+        }
+    }
+
+    /// Update the most recent successful Forthic line (used for `/redo ` Tab completion).
+    pub fn set_last_line(&mut self, line: Option<String>) {
+        self.last_forthic_line = line;
     }
 
     /// Register a newly saved or session-defined word in the live completer & hinter.
@@ -236,6 +364,49 @@ impl ReplHelper {
         }
         exact_case.extend(ci_matches);
         exact_case
+    }
+
+    /// Context-aware completion for a full input line at cursor `pos`:
+    /// - `/redo ` completes the previous Forthic line for instant variant editing.
+    /// - `/doc ` completes both $V^{-1}(P)$ words and `/slash` commands.
+    /// - Otherwise completes the current token against $V^{-1}(P)$ or `/slash` commands.
+    pub fn complete_line(&self, line: &str, pos: usize) -> (usize, Vec<String>) {
+        let slice = &line[..pos];
+
+        // `/redo ` -> complete the previous Forthic line
+        if let Some(after_redo) = slice.strip_prefix("/redo ") {
+            if let Some(ref last) = self.last_forthic_line {
+                if after_redo.is_empty() || last.starts_with(after_redo) {
+                    return ("/redo ".len(), vec![last.clone()]);
+                }
+            }
+        }
+
+        // `/doc ` -> complete both V^{-1}(P) words and `/slash` commands
+        if let Some(after_doc) = slice.strip_prefix("/doc ") {
+            if !after_doc.contains(char::is_whitespace) {
+                let start = "/doc ".len();
+                let mut candidates = Vec::new();
+                if after_doc.is_empty() || after_doc.starts_with('/') {
+                    for (cmd, _) in SLASH_COMMANDS {
+                        if cmd.starts_with(after_doc) {
+                            candidates.push((*cmd).to_string());
+                        }
+                    }
+                }
+                if !after_doc.starts_with('/') {
+                    candidates.extend(self.complete_token(after_doc));
+                }
+                return (start, candidates);
+            }
+        }
+
+        let start = slice
+            .rfind(char::is_whitespace)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let token = &slice[start..];
+        (start, self.complete_token(token))
     }
 
     /// Compute the inline ghost hint for the current input line (stack effect + key options).
@@ -311,14 +482,8 @@ impl Completer for ReplHelper {
         pos: usize,
         _ctx: &Context<'_>,
     ) -> rustyline::Result<(usize, Vec<Pair>)> {
-        let slice = &line[..pos];
-        let start = slice
-            .rfind(char::is_whitespace)
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        let token = &slice[start..];
-        let candidates = self
-            .complete_token(token)
+        let (start, items) = self.complete_line(line, pos);
+        let candidates = items
             .into_iter()
             .map(|name| Pair {
                 display: name.clone(),
@@ -394,5 +559,24 @@ mod tests {
             .expect("unique prefix hint for fs.REC");
         assert!(prefix_hint.starts_with("ENT "));
         assert!(prefix_hint.contains("( -- list )"));
+
+        // `/doc ` completes both V^{-1}(P) words and `/slash` commands
+        let (doc_start, doc_all) = helper.complete_line("/doc ", 5);
+        assert_eq!(doc_start, 5);
+        assert!(doc_all.contains(&"/save".to_string()));
+        assert!(doc_all.contains(&"fs.RECENT".to_string()));
+        assert!(!doc_all.contains(&"fs.WRITE".to_string()));
+
+        // `/redo ` completes the previous Forthic line
+        let mut helper_mut = helper;
+        helper_mut.set_last_line(Some("( .size GET 0 > ) FILTER".to_string()));
+        let (redo_start, redo_items) = helper_mut.complete_line("/redo ", 6);
+        assert_eq!(redo_start, 6);
+        assert_eq!(redo_items, vec!["( .size GET 0 > ) FILTER".to_string()]);
+
+        // `get_slash_doc` works with or without leading `/`
+        assert_eq!(get_slash_doc("/save").unwrap().name, "/save");
+        assert_eq!(get_slash_doc("save").unwrap().name, "/save");
+        assert_eq!(get_slash_doc("/0").unwrap().name, "/0");
     }
 }

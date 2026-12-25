@@ -18,7 +18,7 @@ use forthic::policy::{
     Capability, CapabilitySet, ExecContext, StackEffect, StackType, TraceEvent, VecTraceSink,
     WordProperties,
 };
-use forthic::repl::{value_to_stack_type, ReplHelper, SLASH_COMMANDS};
+use forthic::repl::{get_slash_doc, value_to_stack_type, ReplHelper, SLASH_COMMANDS};
 use forthic::sandbox::{enforce_capabilities, SandboxStatus};
 use forthic::telemetry::{count_code_loc, emit_if_enabled, TelemetryEvent};
 use forthic::verify::{
@@ -2485,8 +2485,8 @@ where
 
 enum ReplCmd {
     Eval(String),
+    TryEval(String),
     DefineSaved(String),
-    GetStack,
     SetStack(Vec<ForthicValue>),
     Quit,
 }
@@ -2504,7 +2504,6 @@ enum ReplReply {
         report: Option<VerifyReport>,
     },
     Defined(Result<Vec<String>, String>),
-    Stack(Vec<ForthicValue>),
     Ack,
 }
 
@@ -2540,6 +2539,15 @@ fn format_value_compact(val: &ForthicValue) -> String {
 }
 
 fn print_stack_indexed(stack: &[ForthicValue], max_items: Option<usize>, st: Style) {
+    print_stack_indexed_with_prefix(stack, max_items, "", st);
+}
+
+fn print_stack_indexed_with_prefix(
+    stack: &[ForthicValue],
+    max_items: Option<usize>,
+    tag_prefix: &str,
+    st: Style,
+) {
     if stack.is_empty() {
         println!("{}", st.dim("  (stack empty)"));
         return;
@@ -2548,7 +2556,11 @@ fn print_stack_indexed(stack: &[ForthicValue], max_items: Option<usize>, st: Sty
     let count = max_items.map(|m| m.min(total)).unwrap_or(total);
     for idx in 0..count {
         let val = &stack[total - 1 - idx];
-        let tag = format!("[{idx}]");
+        let tag = if tag_prefix.is_empty() {
+            format!("[{idx}]")
+        } else {
+            format!("[{tag_prefix} {idx}]")
+        };
         let styled_tag = if idx == 0 {
             st.bold_cyan(&tag)
         } else {
@@ -2602,9 +2614,10 @@ fn cmd_repl(
     store: Option<&Path>,
     no_sandbox: bool,
 ) -> ExitCode {
+    use rustyline::config::CompletionType;
     use rustyline::error::ReadlineError;
     use rustyline::history::DefaultHistory;
-    use rustyline::Editor;
+    use rustyline::{Config, Editor};
 
     let st = Style::stdout();
     let err_st = Style::stderr();
@@ -2661,13 +2674,58 @@ fn cmd_repl(
                     let _ = reply_tx.send(ReplReply::Ack);
                     break;
                 }
-                ReplCmd::GetStack => {
-                    let items = interp.get_stack().items().to_vec();
-                    let _ = reply_tx.send(ReplReply::Stack(items));
-                }
                 ReplCmd::SetStack(items) => {
                     interp.get_stack_mut().set_items(items);
                     let _ = reply_tx.send(ReplReply::Ack);
+                }
+                ReplCmd::TryEval(line) => {
+                    let t0 = Instant::now();
+                    let prev_stack = interp.get_stack().items().to_vec();
+                    let program = match interp.compile(&line) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = reply_tx.send(ReplReply::EvalErr {
+                                stage: "compile",
+                                message: e.to_string(),
+                                report: None,
+                            });
+                            continue;
+                        }
+                    };
+                    let initial_types: Vec<StackType> =
+                        prev_stack.iter().map(value_to_stack_type).collect();
+                    let report = verify_with_initial_stack(&program, &worker_policy, &initial_types);
+                    if !report.ok {
+                        let _ = reply_tx.send(ReplReply::EvalErr {
+                            stage: "verify",
+                            message: report.summary.clone(),
+                            report: Some(report),
+                        });
+                        continue;
+                    }
+                    interp.set_exec_context(ExecContext::new().with_dry_run(true));
+                    let exec_res = interp.execute_compiled(&program);
+                    let trial_stack = interp.get_stack().items().to_vec();
+                    // Always restore real stack & normal exec context after `/try`
+                    interp.get_stack_mut().set_items(prev_stack);
+                    interp.set_exec_context(ExecContext::new());
+                    match exec_res {
+                        Ok(()) => {
+                            let _ = reply_tx.send(ReplReply::EvalOk {
+                                stack: trial_stack,
+                                report,
+                                duration_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                                defined_words: Vec::new(),
+                            });
+                        }
+                        Err(e) => {
+                            let _ = reply_tx.send(ReplReply::EvalErr {
+                                stage: "run",
+                                message: e.to_string(),
+                                report: Some(report),
+                            });
+                        }
+                    }
                 }
                 ReplCmd::DefineSaved(code) => {
                     let res = interp
@@ -2810,256 +2868,397 @@ fn cmd_repl(
     let mut undo_stack: Vec<Vec<ForthicValue>> = Vec::new();
     let mut history_lines: Vec<String> = Vec::new();
     let mut current_stack: Vec<ForthicValue> = Vec::new();
+    let mut pending_try: Option<String> = None;
+    let mut next_prefill: Option<String> = None;
 
-    // Shared turn processor returning `(continue_loop, stack_depth)`
-    let mut handle_line = |raw_line: &str, helper_ref: &mut ReplHelper| -> (bool, usize) {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            return (true, current_stack.len());
-        }
+    // Shared turn processor returning `(continue_loop, stack_depth, next_prefill)`
+    let mut handle_line =
+        |raw_line: &str, helper_ref: &mut ReplHelper| -> (bool, usize, Option<String>) {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return (true, current_stack.len(), None);
+            }
 
-        // Outer-host `/slash` meta-commands
-        if trimmed.starts_with('/') {
-            let mut parts = trimmed.split_whitespace();
-            let cmd = parts.next().unwrap_or("");
-            let rest: Vec<&str> = parts.collect();
-
-            if cmd == "/quit" || cmd == "/exit" {
-                return (false, current_stack.len());
-            }
-            if cmd == "/help" {
-                println!("{}", st.bold("REPL Meta-Commands:"));
-                for (name, desc) in SLASH_COMMANDS {
-                    println!("  {:<10} {}", st.cyan(name), st.dim(desc));
-                }
-                return (true, current_stack.len());
-            }
-            if cmd == "/stack" {
-                print_stack_indexed(&current_stack, None, st);
-                return (true, current_stack.len());
-            }
-            if cmd == "/vocab" {
-                let _ = cmd_vocab(policy_path, Some(&repo_dir), false);
-                return (true, current_stack.len());
-            }
-            if cmd == "/clear" {
-                if !current_stack.is_empty() || !history_lines.is_empty() {
-                    undo_stack.push(current_stack.clone());
-                }
-                current_stack.clear();
-                history_lines.clear();
-                let _ = send_worker(ReplCmd::SetStack(Vec::new()));
-                println!("{}", st.dim("  (cleared stack and recorded lines)"));
-                return (true, 0);
-            }
-            if cmd == "/undo" {
-                if let Some(prev) = undo_stack.pop() {
-                    current_stack = prev.clone();
-                    history_lines.pop();
-                    let _ = send_worker(ReplCmd::SetStack(prev));
-                    println!("{}", st.dim("  (undid last turn)"));
-                    print_stack_indexed(&current_stack, Some(5), st);
-                } else {
-                    println!("{}", st.dim("  (nothing to undo)"));
-                }
-                return (true, current_stack.len());
-            }
-            if cmd == "/doc" {
-                let Some(word_name) = rest.first() else {
-                    eprintln!("{} usage: /doc <WORD>", err_st.red("error:"));
-                    return (true, current_stack.len());
-                };
-                if let Some(info) = helper_ref.get_word(word_name) {
-                    println!("{}  {}", st.bold(&info.name), st.dim(&info.signature));
-                    for wrapped in wrap_lines(&info.description, 88, "  ", "  ") {
-                        println!("{wrapped}");
-                    }
-                    if let Some(ref opts) = info.opts {
-                        for wrapped in wrap_lines(&format!("Options: {opts}"), 88, "  ", "    ") {
-                            println!("{}", st.dim(&wrapped));
+            // Helper closure for running a real Forthic expression on the live stack
+            let run_live_expr = |expr: &str,
+                                 cur_stack: &mut Vec<ForthicValue>,
+                                 u_stack: &mut Vec<Vec<ForthicValue>>,
+                                 h_lines: &mut Vec<String>,
+                                 h_ref: &mut ReplHelper|
+             -> bool {
+                let prev_snapshot = cur_stack.clone();
+                match send_worker(ReplCmd::Eval(expr.to_string())) {
+                    Some(ReplReply::EvalOk {
+                        stack,
+                        report,
+                        duration_ms,
+                        defined_words,
+                    }) => {
+                        u_stack.push(prev_snapshot);
+                        h_lines.push(expr.to_string());
+                        h_ref.set_last_line(h_lines.last().cloned());
+                        *cur_stack = stack;
+                        for wname in defined_words {
+                            h_ref.add_custom_word(
+                                wname,
+                                "( ... -- ... )",
+                                "Session-defined word",
+                                Vec::new(),
+                            );
                         }
-                    }
-                    if !info.capabilities.is_empty() {
+                        print_stack_indexed(cur_stack, Some(5), st);
+                        let caps_summary = if report.capabilities.is_empty() {
+                            "pure".to_string()
+                        } else {
+                            format_caps_list(&report.capabilities)
+                        };
                         println!(
-                            "  {} {}",
-                            st.dim("Capabilities:"),
-                            info.capabilities.join(", ")
-                        );
-                    }
-                    if !info.badges.is_empty() {
-                        println!("  {} [{}]", st.dim("Traits:"), info.badges.join("; "));
-                    }
-                    if !info.examples.is_empty() {
-                        println!("  {}", st.dim("Examples:"));
-                        for ex in &info.examples {
-                            println!("    {}", st.cyan(ex));
-                        }
-                    }
-                } else {
-                    eprintln!(
-                        "{} word '{}' is unknown or disallowed by the active policy",
-                        err_st.red("✗"),
-                        word_name
-                    );
-                }
-                return (true, current_stack.len());
-            }
-            if cmd == "/save" {
-                let Some(word_name) = rest.first() else {
-                    eprintln!("{} usage: /save <NAME> [intent...]", err_st.red("error:"));
-                    return (true, current_stack.len());
-                };
-                if history_lines.is_empty() {
-                    eprintln!(
-                        "{} no recorded Forthic lines to save since last /clear",
-                        err_st.red("error:")
-                    );
-                    return (true, current_stack.len());
-                }
-                let intent = if rest.len() > 1 {
-                    rest[1..].join(" ")
-                } else {
-                    format!("Saved word {word_name}")
-                };
-                let req_mods = collect_required_modules_from_lines(&history_lines, &policy.modules);
-                let header = if req_mods.is_empty() {
-                    String::new()
-                } else {
-                    format!("# requires: {}\n", req_mods.join(", "))
-                };
-                let body = history_lines.join(" ");
-                let definition = format!("{header}: {word_name} {body} ;");
-
-                // Verify definition statically before persisting
-                let verify_interp = build_interpreter(&repo_dir, None, &policy);
-                let prog = match verify_interp.compile(&definition) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("{} compile failed: {e}", err_st.red("✗ BLOCKED"));
-                        return (true, current_stack.len());
-                    }
-                };
-                let rep = verify(&prog, &policy);
-                if !rep.ok {
-                    print_verify_report("forthix /save", &rep);
-                    return (true, current_stack.len());
-                }
-                let vocabs: BTreeSet<String> = rep.requires.iter().cloned().collect();
-                match CrystallizeStore::open(&store_path)
-                    .and_then(|s| s.save(&intent, &vocabs, &definition, &rep.capabilities))
-                {
-                    Ok(id) => {
-                        let _ = send_worker(ReplCmd::DefineSaved(definition));
-                        let caps: Vec<String> =
-                            rep.capabilities.iter().map(format_capability).collect();
-                        helper_ref.add_custom_word(
-                            (*word_name).to_string(),
-                            "( ... -- ... )",
-                            format!("Saved word: {intent}"),
-                            caps,
-                        );
-                        println!(
-                            "{} Saved {} (id={id}) to {}",
+                            "{} {}",
                             st.green("✓"),
-                            st.bold(word_name),
-                            st.dim(&store_path.display().to_string())
+                            st.dim(&format!("{caps_summary} · {sb_label} · {duration_ms:.1} ms"))
                         );
+                        true
                     }
-                    Err(e) => {
-                        eprintln!("{} failed saving word: {e}", err_st.red("error:"));
+                    Some(ReplReply::EvalErr {
+                        stage,
+                        message,
+                        report,
+                    }) => {
+                        if let Some(rep) = report {
+                            if !rep.ok {
+                                eprintln!("{} {}", err_st.red("✗ BLOCKED"), rep.summary);
+                                for v in &rep.violations {
+                                    eprintln!("  {} {v}", err_st.red("•"));
+                                }
+                            } else {
+                                eprintln!("{} ({stage}) {message}", err_st.red("✗ ERROR"));
+                            }
+                        } else {
+                            eprintln!("{} ({stage}) {message}", err_st.red("✗ BLOCKED"));
+                        }
+                        true
+                    }
+                    _ => {
+                        eprintln!("{} REPL worker disconnected", err_st.red("error:"));
+                        false
                     }
                 }
-                return (true, current_stack.len());
-            }
-
-            // `/<n>` (e.g. `/0`, `/1`) or `/show <n>`
-            let zoom_idx: Option<usize> = if cmd == "/show" {
-                rest.first().and_then(|s| s.parse::<usize>().ok())
-            } else {
-                cmd.strip_prefix('/').and_then(|s| s.parse::<usize>().ok())
             };
-            if let Some(idx) = zoom_idx {
-                if idx < current_stack.len() {
-                    let val = &current_stack[current_stack.len() - 1 - idx];
-                    println!("{}", format_human_result(val, st));
-                } else {
-                    eprintln!(
-                        "{} stack index [{idx}] out of range (depth: {})",
-                        err_st.red("error:"),
-                        current_stack.len()
-                    );
-                }
-                return (true, current_stack.len());
-            }
 
-            eprintln!(
-                "{} unknown command '{}' (try /help)",
-                err_st.red("error:"),
-                cmd
-            );
-            return (true, current_stack.len());
-        }
+            // Outer-host `/slash` meta-commands
+            if trimmed.starts_with('/') {
+                let mut parts = trimmed.split_whitespace();
+                let cmd = parts.next().unwrap_or("");
+                let rest: Vec<&str> = parts.collect();
 
-        // Forthic evaluation turn (verify -> Landlocked execute)
-        let prev_snapshot = current_stack.clone();
-        match send_worker(ReplCmd::Eval(trimmed.to_string())) {
-            Some(ReplReply::EvalOk {
-                stack,
-                report,
-                duration_ms,
-                defined_words,
-            }) => {
-                undo_stack.push(prev_snapshot);
-                history_lines.push(trimmed.to_string());
-                current_stack = stack;
-                for wname in defined_words {
-                    helper_ref.add_custom_word(
-                        wname,
-                        "( ... -- ... )",
-                        "Session-defined word",
-                        Vec::new(),
-                    );
+                if cmd == "/quit" || cmd == "/exit" {
+                    return (false, current_stack.len(), None);
                 }
-                print_stack_indexed(&current_stack, Some(5), st);
-                let caps_summary = if report.capabilities.is_empty() {
-                    "pure".to_string()
-                } else {
-                    format_caps_list(&report.capabilities)
-                };
-                println!(
-                    "{} {}",
-                    st.green("✓"),
-                    st.dim(&format!("{caps_summary} · {sb_label} · {duration_ms:.1} ms"))
-                );
-            }
-            Some(ReplReply::EvalErr {
-                stage,
-                message,
-                report,
-            }) => {
-                if let Some(rep) = report {
-                    if !rep.ok {
-                        eprintln!("{} {}", err_st.red("✗ BLOCKED"), rep.summary);
-                        for v in &rep.violations {
-                            eprintln!("  {} {v}", err_st.red("•"));
+                if cmd == "/help" {
+                    println!("{}", st.bold("REPL Meta-Commands:"));
+                    for (name, desc) in SLASH_COMMANDS {
+                        println!("  {:<10} {}", st.cyan(name), st.dim(desc));
+                    }
+                    return (true, current_stack.len(), None);
+                }
+                if cmd == "/stack" {
+                    print_stack_indexed(&current_stack, None, st);
+                    return (true, current_stack.len(), None);
+                }
+                if cmd == "/vocab" {
+                    let _ = cmd_vocab(policy_path, Some(&repo_dir), false);
+                    return (true, current_stack.len(), None);
+                }
+                if cmd == "/clear" {
+                    if !current_stack.is_empty() || !history_lines.is_empty() {
+                        undo_stack.push(current_stack.clone());
+                    }
+                    current_stack.clear();
+                    history_lines.clear();
+                    pending_try = None;
+                    helper_ref.set_last_line(None);
+                    let _ = send_worker(ReplCmd::SetStack(Vec::new()));
+                    println!("{}", st.dim("  (cleared stack and recorded lines)"));
+                    return (true, 0, None);
+                }
+                if cmd == "/undo" {
+                    if let Some(prev) = undo_stack.pop() {
+                        current_stack = prev.clone();
+                        history_lines.pop();
+                        helper_ref.set_last_line(history_lines.last().cloned());
+                        let _ = send_worker(ReplCmd::SetStack(prev));
+                        println!("{}", st.dim("  (undid last turn)"));
+                        print_stack_indexed(&current_stack, Some(5), st);
+                    } else {
+                        println!("{}", st.dim("  (nothing to undo)"));
+                    }
+                    return (true, current_stack.len(), None);
+                }
+                if cmd == "/try" {
+                    let expr = trimmed.strip_prefix("/try").unwrap_or("").trim();
+                    if expr.is_empty() {
+                        eprintln!("{} usage: /try <expr>", err_st.red("error:"));
+                        return (true, current_stack.len(), None);
+                    }
+                    match send_worker(ReplCmd::TryEval(expr.to_string())) {
+                        Some(ReplReply::EvalOk {
+                            stack,
+                            report,
+                            duration_ms,
+                            ..
+                        }) => {
+                            pending_try = Some(expr.to_string());
+                            print_stack_indexed_with_prefix(&stack, Some(5), "try", st);
+                            let caps_summary = if report.capabilities.is_empty() {
+                                "pure".to_string()
+                            } else {
+                                format_caps_list(&report.capabilities)
+                            };
+                            println!(
+                                "{} {}",
+                                st.green("✓ TRY (dry-run)"),
+                                st.dim(&format!(
+                                    "· {caps_summary} · {duration_ms:.1} ms · real stack unchanged (/commit to apply)"
+                                ))
+                            );
+                        }
+                        Some(ReplReply::EvalErr {
+                            stage,
+                            message,
+                            report,
+                        }) => {
+                            if let Some(rep) = report {
+                                if !rep.ok {
+                                    eprintln!("{} {}", err_st.red("✗ BLOCKED"), rep.summary);
+                                    for v in &rep.violations {
+                                        eprintln!("  {} {v}", err_st.red("•"));
+                                    }
+                                } else {
+                                    eprintln!("{} ({stage}) {message}", err_st.red("✗ ERROR"));
+                                }
+                            } else {
+                                eprintln!("{} ({stage}) {message}", err_st.red("✗ BLOCKED"));
+                            }
+                        }
+                        _ => {
+                            eprintln!("{} REPL worker disconnected", err_st.red("error:"));
+                            return (false, current_stack.len(), None);
+                        }
+                    }
+                    return (true, current_stack.len(), None);
+                }
+                if cmd == "/commit" {
+                    let Some(expr) = pending_try.take() else {
+                        println!(
+                            "{}",
+                            st.dim("  (no pending /try expression — run `/try <expr>` first)")
+                        );
+                        return (true, current_stack.len(), None);
+                    };
+                    let cont = run_live_expr(
+                        &expr,
+                        &mut current_stack,
+                        &mut undo_stack,
+                        &mut history_lines,
+                        helper_ref,
+                    );
+                    return (cont, current_stack.len(), None);
+                }
+                if cmd == "/redo" {
+                    let expr = trimmed.strip_prefix("/redo").unwrap_or("").trim();
+                    if expr.is_empty() {
+                        if let Some(last) = history_lines.last() {
+                            return (true, current_stack.len(), Some(format!("/redo {last}")));
+                        } else {
+                            println!("{}", st.dim("  (no previous Forthic line to redo)"));
+                            return (true, current_stack.len(), None);
+                        }
+                    }
+                    // Atomically restore pre-last-turn stack snapshot & drop last recorded line
+                    if let Some(prev) = undo_stack.pop() {
+                        current_stack = prev.clone();
+                        history_lines.pop();
+                        helper_ref.set_last_line(history_lines.last().cloned());
+                        let _ = send_worker(ReplCmd::SetStack(prev));
+                    }
+                    let cont = run_live_expr(
+                        expr,
+                        &mut current_stack,
+                        &mut undo_stack,
+                        &mut history_lines,
+                        helper_ref,
+                    );
+                    return (cont, current_stack.len(), None);
+                }
+                if cmd == "/doc" {
+                    let Some(target) = rest.first() else {
+                        eprintln!("{} usage: /doc <WORD | /cmd>", err_st.red("error:"));
+                        return (true, current_stack.len(), None);
+                    };
+                    // Check `/slash` meta-command docs first when prefixed with `/`,
+                    // or as fallback if not a Forthic word in V^{-1}(P).
+                    let slash_hit = if target.starts_with('/') {
+                        get_slash_doc(target)
+                    } else if helper_ref.get_word(target).is_none() {
+                        get_slash_doc(target)
+                    } else {
+                        None
+                    };
+                    if let Some(sdoc) = slash_hit {
+                        println!("{}  {}", st.bold(sdoc.name), st.dim(sdoc.usage));
+                        for wrapped in wrap_lines(sdoc.description, 88, "  ", "  ") {
+                            println!("{wrapped}");
+                        }
+                        println!("  {} {}", st.dim("Example:"), st.cyan(sdoc.example));
+                        return (true, current_stack.len(), None);
+                    }
+                    if let Some(info) = helper_ref.get_word(target) {
+                        println!("{}  {}", st.bold(&info.name), st.dim(&info.signature));
+                        for wrapped in wrap_lines(&info.description, 88, "  ", "  ") {
+                            println!("{wrapped}");
+                        }
+                        if let Some(ref opts) = info.opts {
+                            for wrapped in wrap_lines(&format!("Options: {opts}"), 88, "  ", "    ") {
+                                println!("{}", st.dim(&wrapped));
+                            }
+                        }
+                        if !info.capabilities.is_empty() {
+                            println!(
+                                "  {} {}",
+                                st.dim("Capabilities:"),
+                                info.capabilities.join(", ")
+                            );
+                        }
+                        if !info.badges.is_empty() {
+                            println!("  {} [{}]", st.dim("Traits:"), info.badges.join("; "));
+                        }
+                        if !info.examples.is_empty() {
+                            println!("  {}", st.dim("Examples:"));
+                            for ex in &info.examples {
+                                println!("    {}", st.cyan(ex));
+                            }
                         }
                     } else {
-                        eprintln!("{} ({stage}) {message}", err_st.red("✗ ERROR"));
+                        eprintln!(
+                            "{} '{}' is unknown or disallowed by the active policy",
+                            err_st.red("✗"),
+                            target
+                        );
                     }
-                } else {
-                    eprintln!("{} ({stage}) {message}", err_st.red("✗ BLOCKED"));
+                    return (true, current_stack.len(), None);
                 }
+                if cmd == "/save" {
+                    let Some(word_name) = rest.first() else {
+                        eprintln!("{} usage: /save <NAME> [intent...]", err_st.red("error:"));
+                        return (true, current_stack.len(), None);
+                    };
+                    if history_lines.is_empty() {
+                        eprintln!(
+                            "{} no recorded Forthic lines to save since last /clear",
+                            err_st.red("error:")
+                        );
+                        return (true, current_stack.len(), None);
+                    }
+                    let intent = if rest.len() > 1 {
+                        rest[1..].join(" ")
+                    } else {
+                        format!("Saved word {word_name}")
+                    };
+                    let req_mods =
+                        collect_required_modules_from_lines(&history_lines, &policy.modules);
+                    let header = if req_mods.is_empty() {
+                        String::new()
+                    } else {
+                        format!("# requires: {}\n", req_mods.join(", "))
+                    };
+                    let body = history_lines.join(" ");
+                    let definition = format!("{header}: {word_name} {body} ;");
+
+                    // Verify definition statically before persisting
+                    let verify_interp = build_interpreter(&repo_dir, None, &policy);
+                    let prog = match verify_interp.compile(&definition) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("{} compile failed: {e}", err_st.red("✗ BLOCKED"));
+                            return (true, current_stack.len(), None);
+                        }
+                    };
+                    let rep = verify(&prog, &policy);
+                    if !rep.ok {
+                        print_verify_report("forthix /save", &rep);
+                        return (true, current_stack.len(), None);
+                    }
+                    let vocabs: BTreeSet<String> = rep.requires.iter().cloned().collect();
+                    match CrystallizeStore::open(&store_path)
+                        .and_then(|s| s.save(&intent, &vocabs, &definition, &rep.capabilities))
+                    {
+                        Ok(id) => {
+                            let _ = send_worker(ReplCmd::DefineSaved(definition));
+                            let caps: Vec<String> =
+                                rep.capabilities.iter().map(format_capability).collect();
+                            helper_ref.add_custom_word(
+                                (*word_name).to_string(),
+                                "( ... -- ... )",
+                                format!("Saved word: {intent}"),
+                                caps,
+                            );
+                            println!(
+                                "{} Saved {} (id={id}) to {}",
+                                st.green("✓"),
+                                st.bold(word_name),
+                                st.dim(&store_path.display().to_string())
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("{} failed saving word: {e}", err_st.red("error:"));
+                        }
+                    }
+                    return (true, current_stack.len(), None);
+                }
+
+                // `/<n>` (e.g. `/0`, `/1`) or `/show <n>`
+                let zoom_idx: Option<usize> = if cmd == "/show" {
+                    rest.first().and_then(|s| s.parse::<usize>().ok())
+                } else {
+                    cmd.strip_prefix('/').and_then(|s| s.parse::<usize>().ok())
+                };
+                if let Some(idx) = zoom_idx {
+                    if idx < current_stack.len() {
+                        let val = &current_stack[current_stack.len() - 1 - idx];
+                        println!("{}", format_human_result(val, st));
+                    } else {
+                        eprintln!(
+                            "{} stack index [{idx}] out of range (depth: {})",
+                            err_st.red("error:"),
+                            current_stack.len()
+                        );
+                    }
+                    return (true, current_stack.len(), None);
+                }
+
+                eprintln!(
+                    "{} unknown command '{}' (try /help)",
+                    err_st.red("error:"),
+                    cmd
+                );
+                return (true, current_stack.len(), None);
             }
-            _ => {
-                eprintln!("{} REPL worker disconnected", err_st.red("error:"));
-                return (false, current_stack.len());
-            }
-        }
-        (true, current_stack.len())
-    };
+
+            let cont = run_live_expr(
+                trimmed,
+                &mut current_stack,
+                &mut undo_stack,
+                &mut history_lines,
+                helper_ref,
+            );
+            (cont, current_stack.len(), None)
+        };
 
     if io::stdin().is_terminal() {
-        let mut rl = match Editor::<ReplHelper, DefaultHistory>::new() {
+        let rl_cfg = Config::builder()
+            .completion_type(CompletionType::List)
+            .build();
+        let mut rl = match Editor::<ReplHelper, DefaultHistory>::with_config(rl_cfg) {
             Ok(ed) => ed,
             Err(e) => {
                 eprintln!("{} failed initializing line editor: {e}", err_st.red("error:"));
@@ -3086,17 +3285,23 @@ fn cmd_repl(
             } else {
                 format!("fx({stack_depth})> ")
             };
-            match rl.readline(&prompt) {
+            let read_res = if let Some(prefill) = next_prefill.take() {
+                rl.readline_with_initial(&prompt, (&prefill, ""))
+            } else {
+                rl.readline(&prompt)
+            };
+            match read_res {
                 Ok(line) => {
                     let trimmed = line.trim();
                     if !trimmed.is_empty() {
                         let _ = rl.add_history_entry(trimmed);
                     }
-                    let (cont, depth) = {
+                    let (cont, depth, prefill) = {
                         let h = rl.helper_mut().expect("repl helper");
                         handle_line(&line, h)
                     };
                     stack_depth = depth;
+                    next_prefill = prefill;
                     if !cont {
                         break;
                     }
@@ -3125,7 +3330,10 @@ fn cmd_repl(
             let Ok(line) = line_res else {
                 break;
             };
-            let (cont, _) = handle_line(&line, &mut helper);
+            let (cont, _, prefill) = handle_line(&line, &mut helper);
+            if let Some(p) = prefill {
+                println!("{}", st.dim(&format!("  (next prompt pre-fill: {p})")));
+            }
             if !cont {
                 break;
             }
