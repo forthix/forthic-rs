@@ -67,7 +67,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 
 [features]
 default = []
-cli = ["clap", "colored", "crystallize", "sandbox"]
+cli = ["clap", "colored", "crystallize", "rustyline", "sandbox"]
 # Local SQLite FTS5 crystallization store (0-token repeat runs)
 crystallize = ["dep:rusqlite"]
 # JSON-RPC multi-runtime support (see plans/JSONRPC-PLAN.md)

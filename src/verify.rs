@@ -600,6 +600,16 @@ pub fn format_capability(cap: &Capability) -> String {
 /// 3. `policy.forbidden_tag_pairs` and built-in lethal-trifecta rules
 /// 4. Static `StackEffect` arity/underflow and gradual type checks
 pub fn verify(program: &CompiledProgram, policy: &Policy) -> VerifyReport {
+    verify_with_initial_stack(program, policy, &[])
+}
+
+/// Statically verify a [`CompiledProgram`] against a [`Policy`] given an initial
+/// stack of known [`StackType`]s (used by the persistent-stack interactive REPL).
+pub fn verify_with_initial_stack(
+    program: &CompiledProgram,
+    policy: &Policy,
+    initial_stack: &[StackType],
+) -> VerifyReport {
     let mut violations = Vec::new();
 
     // 1. Check `# requires:` against `policy.modules`
@@ -729,7 +739,7 @@ pub fn verify(program: &CompiledProgram, policy: &Policy) -> VerifyReport {
     }
 
     // 6. Static `StackEffect` arity/underflow & gradual type check
-    check_stack_effects(&program.words, &mut violations);
+    check_stack_effects(&program.words, initial_stack, &mut violations);
 
     // 7. Build crisp 1-line summary
     let ok = violations.is_empty();
@@ -783,8 +793,12 @@ enum SymItem {
     RecordMarker,
 }
 
-fn check_stack_effects(words: &[Arc<dyn Word>], violations: &mut Vec<VerifyViolation>) {
-    let mut stack: Vec<SymItem> = Vec::new();
+fn check_stack_effects(
+    words: &[Arc<dyn Word>],
+    initial_stack: &[StackType],
+    violations: &mut Vec<VerifyViolation>,
+) {
+    let mut stack: Vec<SymItem> = initial_stack.iter().copied().map(SymItem::Type).collect();
     let mut known_depth = true;
 
     for w in words {

@@ -18,11 +18,14 @@ use forthic::policy::{
     Capability, CapabilitySet, ExecContext, StackEffect, StackType, TraceEvent, VecTraceSink,
     WordProperties,
 };
+use forthic::repl::{value_to_stack_type, ReplHelper, SLASH_COMMANDS};
 use forthic::sandbox::{enforce_capabilities, SandboxStatus};
 use forthic::telemetry::{count_code_loc, emit_if_enabled, TelemetryEvent};
-use forthic::verify::{format_capability, verify, Policy, VerifyReport};
+use forthic::verify::{
+    format_capability, verify, verify_with_initial_stack, Policy, VerifyReport,
+};
 use forthic::vocab::{format_word_line, CORE_WORD_GROUPS};
-use forthic::{CompiledProgram, ForthicError, ForthicValue, Interpreter, Module};
+use forthic::{CompiledProgram, ForthicError, ForthicValue, Interpreter, Module, Word};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
@@ -123,11 +126,23 @@ fn wrap_lines(text: &str, max_width: usize, first_indent: &str, cont_indent: &st
 #[command(
     name = "forthix",
     version,
-    about = "Statically verified, Landlock-sandboxed Forthic v1.0 runner"
+    about = "Statically verified, Landlock-sandboxed Forthic v1.0 runner (run bare `forthix` for the interactive REPL)"
 )]
 struct Cli {
+    /// Optional path to the policy TOML file (interactive REPL; auto-discovers .forthix/policy.toml or policy.toml)
+    #[arg(long)]
+    policy: Option<PathBuf>,
+    /// Repository / workspace root (interactive REPL; defaults to ".")
+    #[arg(long)]
+    repo: Option<PathBuf>,
+    /// SQLite store path for saved words/workflows (interactive REPL; defaults to <repo>/.forthix/words.sqlite)
+    #[arg(long = "store", alias = "crystallize-db")]
+    store: Option<PathBuf>,
+    /// Skip Linux Landlock enforcement (interactive REPL)
+    #[arg(long)]
+    no_sandbox: bool,
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -256,7 +271,15 @@ enum Commands {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
+    let Some(command) = cli.command else {
+        return cmd_repl(
+            cli.policy.as_deref(),
+            cli.repo.as_deref(),
+            cli.store.as_deref(),
+            cli.no_sandbox,
+        );
+    };
+    match command {
         Commands::Init { repo, force } => cmd_init(repo.as_deref(), force),
         Commands::Vocab { policy, repo, json } => cmd_vocab(policy.as_deref(), repo.as_deref(), json),
         Commands::Verify {
@@ -2454,4 +2477,662 @@ where
             )
         }
     }
+}
+
+// ========================================
+// Subcommand 6: Bare `forthix` Interactive REPL
+// ========================================
+
+enum ReplCmd {
+    Eval(String),
+    DefineSaved(String),
+    GetStack,
+    SetStack(Vec<ForthicValue>),
+    Quit,
+}
+
+enum ReplReply {
+    EvalOk {
+        stack: Vec<ForthicValue>,
+        report: VerifyReport,
+        duration_ms: f64,
+        defined_words: Vec<String>,
+    },
+    EvalErr {
+        stage: &'static str,
+        message: String,
+        report: Option<VerifyReport>,
+    },
+    Defined(Result<Vec<String>, String>),
+    Stack(Vec<ForthicValue>),
+    Ack,
+}
+
+fn format_value_compact(val: &ForthicValue) -> String {
+    match val {
+        ForthicValue::Array(items) => {
+            let preview = if items.is_empty() {
+                "[]".to_string()
+            } else {
+                truncate_cell(&forthic_value_to_json(val).to_string(), 54)
+            };
+            format!("List({})  {preview}", items.len())
+        }
+        ForthicValue::Record(map) => {
+            let preview = truncate_cell(&forthic_value_to_json(val).to_string(), 54);
+            format!("Record({})  {preview}", map.len())
+        }
+        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => {
+            format!("Str({})  \"{}\"", s.chars().count(), truncate_cell(s, 48))
+        }
+        ForthicValue::Int(i) => format!("Int  {i}"),
+        ForthicValue::Float(f) => format!("Float  {f}"),
+        ForthicValue::Bool(b) => format!("Bool  {b}"),
+        ForthicValue::Null => "Null".to_string(),
+        ForthicValue::Date(d) => format!("Date  {}", d.format("%Y-%m-%d")),
+        ForthicValue::Time(t) => format!("Time  {}", t.format("%H:%M:%S")),
+        ForthicValue::DateTime(dt) => format!("DateTime  {}", dt.to_rfc3339()),
+        ForthicValue::Duration(d) => format!("Duration  {}s", d.num_seconds()),
+        ForthicValue::Block(_) => "Block  ( ... )".to_string(),
+        ForthicValue::WordOptions(_) => "WordOptions".to_string(),
+        ForthicValue::StartArrayMarker | ForthicValue::StartRecordMarker => "Marker".to_string(),
+    }
+}
+
+fn print_stack_indexed(stack: &[ForthicValue], max_items: Option<usize>, st: Style) {
+    if stack.is_empty() {
+        println!("{}", st.dim("  (stack empty)"));
+        return;
+    }
+    let total = stack.len();
+    let count = max_items.map(|m| m.min(total)).unwrap_or(total);
+    for idx in 0..count {
+        let val = &stack[total - 1 - idx];
+        let tag = format!("[{idx}]");
+        let styled_tag = if idx == 0 {
+            st.bold_cyan(&tag)
+        } else {
+            st.dim(&tag)
+        };
+        println!("  {styled_tag} {}", format_value_compact(val));
+    }
+    if total > count {
+        println!(
+            "  {}",
+            st.dim(&format!("… (+{} more; /stack to view all)", total - count))
+        );
+    }
+}
+
+/// Extract a leading `: WORDNAME ... ;` definition name from a saved workflow if present.
+fn extract_defined_word_name(code: &str) -> Option<String> {
+    for line in code.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if parts.next() == Some(":") {
+            if let Some(name) = parts.next() {
+                return Some(name.to_string());
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn collect_required_modules_from_lines(lines: &[String], allowed_modules: &BTreeSet<String>) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for line in lines {
+        for tok in line.split_whitespace() {
+            if let Some((prefix, _)) = tok.split_once('.') {
+                if allowed_modules.contains(prefix) {
+                    found.insert(prefix.to_string());
+                }
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+fn cmd_repl(
+    policy_path: Option<&Path>,
+    repo: Option<&Path>,
+    store: Option<&Path>,
+    no_sandbox: bool,
+) -> ExitCode {
+    use rustyline::error::ReadlineError;
+    use rustyline::history::DefaultHistory;
+    use rustyline::Editor;
+
+    let st = Style::stdout();
+    let err_st = Style::stderr();
+    let repo_dir = repo.unwrap_or_else(|| Path::new(".")).to_path_buf();
+    let (policy, policy_source) = match resolve_cli_policy(policy_path, &repo_dir) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("{} {e}", err_st.red("error:"));
+            return ExitCode::from(2);
+        }
+    };
+    let store_path: PathBuf = store
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| repo_dir.join(".forthix/words.sqlite"));
+
+    // Build initial policy-masked helper on the parent thread
+    let helper_interp = build_interpreter(&repo_dir, None, &policy);
+    let mut helper = ReplHelper::from_policy(&helper_interp, &policy, st.enabled);
+
+    // Optional unconfined LLM proxy thread for FORTHIX_LLM_CMD / HTTP backends
+    let env_backend = resolve_env_llm_backend();
+    let llm_override: Option<Arc<dyn LlmBackend>> = if let Some(backend) = env_backend {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || run_proxied_backend_loop(rx, backend));
+        Some(Arc::new(McpSamplingBackend::new(tx)))
+    } else {
+        None
+    };
+
+    // Spawn dedicated Landlocked worker thread owning the persistent Interpreter & stack
+    let (cmd_tx, cmd_rx) = mpsc::channel::<(ReplCmd, mpsc::Sender<ReplReply>)>();
+    let (init_tx, init_rx) = mpsc::channel::<Result<SandboxStatus, String>>();
+    let worker_repo = repo_dir.clone();
+    let worker_policy = policy.clone();
+
+    let worker_handle = std::thread::spawn(move || {
+        let mut interp = build_interpreter_with_llm(&worker_repo, None, &worker_policy, llm_override);
+        let sandbox_status = if no_sandbox {
+            SandboxStatus::NotEnforced
+        } else {
+            match enforce_capabilities(&worker_policy.capabilities) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("sandbox enforcement failed: {e}")));
+                    return;
+                }
+            }
+        };
+        let _ = init_tx.send(Ok(sandbox_status));
+
+        for (cmd, reply_tx) in cmd_rx {
+            match cmd {
+                ReplCmd::Quit => {
+                    let _ = reply_tx.send(ReplReply::Ack);
+                    break;
+                }
+                ReplCmd::GetStack => {
+                    let items = interp.get_stack().items().to_vec();
+                    let _ = reply_tx.send(ReplReply::Stack(items));
+                }
+                ReplCmd::SetStack(items) => {
+                    interp.get_stack_mut().set_items(items);
+                    let _ = reply_tx.send(ReplReply::Ack);
+                }
+                ReplCmd::DefineSaved(code) => {
+                    let res = interp
+                        .compile(&code)
+                        .map_err(|e| format!("compile failed: {e}"))
+                        .and_then(|prog| {
+                            let rep = verify(&prog, &worker_policy);
+                            if !rep.ok {
+                                return Err(rep.summary);
+                            }
+                            let names: Vec<String> = prog
+                                .definitions
+                                .iter()
+                                .map(|d| d.name().to_string())
+                                .collect();
+                            interp
+                                .execute_compiled(&prog)
+                                .map_err(|e| format!("define failed: {e}"))?;
+                            Ok(names)
+                        });
+                    let _ = reply_tx.send(ReplReply::Defined(res));
+                }
+                ReplCmd::Eval(line) => {
+                    let t0 = Instant::now();
+                    let prev_stack = interp.get_stack().items().to_vec();
+                    let program = match interp.compile(&line) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = reply_tx.send(ReplReply::EvalErr {
+                                stage: "compile",
+                                message: e.to_string(),
+                                report: None,
+                            });
+                            continue;
+                        }
+                    };
+                    let initial_types: Vec<StackType> =
+                        prev_stack.iter().map(value_to_stack_type).collect();
+                    let report = verify_with_initial_stack(&program, &worker_policy, &initial_types);
+                    if !report.ok {
+                        let _ = reply_tx.send(ReplReply::EvalErr {
+                            stage: "verify",
+                            message: report.summary.clone(),
+                            report: Some(report),
+                        });
+                        continue;
+                    }
+                    let defined_words: Vec<String> = program
+                        .definitions
+                        .iter()
+                        .map(|d| d.name().to_string())
+                        .collect();
+                    if let Err(e) = interp.execute_compiled(&program) {
+                        // Restore stack on runtime error so the session stays clean
+                        interp.get_stack_mut().set_items(prev_stack);
+                        let _ = reply_tx.send(ReplReply::EvalErr {
+                            stage: "run",
+                            message: e.to_string(),
+                            report: Some(report),
+                        });
+                        continue;
+                    }
+                    let stack = interp.get_stack().items().to_vec();
+                    let _ = reply_tx.send(ReplReply::EvalOk {
+                        stack,
+                        report,
+                        duration_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                        defined_words,
+                    });
+                }
+            }
+        }
+    });
+
+    let sandbox_status = match init_rx.recv() {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            eprintln!("{} {e}", err_st.red("error:"));
+            return ExitCode::from(1);
+        }
+        Err(_) => {
+            eprintln!("{} REPL worker failed to initialize", err_st.red("error:"));
+            return ExitCode::from(1);
+        }
+    };
+
+    let send_worker = |cmd: ReplCmd| -> Option<ReplReply> {
+        let (tx, rx) = mpsc::channel();
+        cmd_tx.send((cmd, tx)).ok()?;
+        rx.recv().ok()
+    };
+
+    // Load any saved `: NAME ... ;` words from `.forthix/words.sqlite` allowed by policy
+    if store_path.exists() {
+        if let Ok(store_db) = CrystallizeStore::open(&store_path) {
+            if let Ok(entries) = store_db.list_allowed(&policy.modules) {
+                for entry in entries {
+                    if let Some(word_name) = extract_defined_word_name(&entry.forthic_pipeline) {
+                        if let Some(ReplReply::Defined(Ok(_))) =
+                            send_worker(ReplCmd::DefineSaved(entry.forthic_pipeline.clone()))
+                        {
+                            let caps: Vec<String> =
+                                entry.verified_caps.iter().map(format_capability).collect();
+                            helper.add_custom_word(
+                                word_name,
+                                "( ... -- ... )",
+                                format!("Saved word: {}", entry.intent),
+                                caps,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let sb_label = match sandbox_status {
+        SandboxStatus::FullyEnforced => "Landlock ABI::V5",
+        SandboxStatus::PartiallyEnforced => "Landlock partial",
+        SandboxStatus::NotEnforced => "sandbox off",
+        SandboxStatus::Unsupported => "non-Linux",
+    };
+
+    // Crisp 2-line startup banner
+    println!(
+        "{}  {}",
+        st.bold("forthix REPL"),
+        st.dim(&format!(
+            "· repo: {} · policy: {} · {}",
+            repo_dir.display(),
+            policy_source,
+            sb_label
+        ))
+    );
+    println!(
+        "{}",
+        st.dim("Type Forthic (Tab to complete), /vocab, /doc <WORD>, /0 to zoom, /save <NAME>, /help")
+    );
+
+    let mut undo_stack: Vec<Vec<ForthicValue>> = Vec::new();
+    let mut history_lines: Vec<String> = Vec::new();
+    let mut current_stack: Vec<ForthicValue> = Vec::new();
+
+    // Shared turn processor returning `(continue_loop, stack_depth)`
+    let mut handle_line = |raw_line: &str, helper_ref: &mut ReplHelper| -> (bool, usize) {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return (true, current_stack.len());
+        }
+
+        // Outer-host `/slash` meta-commands
+        if trimmed.starts_with('/') {
+            let mut parts = trimmed.split_whitespace();
+            let cmd = parts.next().unwrap_or("");
+            let rest: Vec<&str> = parts.collect();
+
+            if cmd == "/quit" || cmd == "/exit" {
+                return (false, current_stack.len());
+            }
+            if cmd == "/help" {
+                println!("{}", st.bold("REPL Meta-Commands:"));
+                for (name, desc) in SLASH_COMMANDS {
+                    println!("  {:<10} {}", st.cyan(name), st.dim(desc));
+                }
+                return (true, current_stack.len());
+            }
+            if cmd == "/stack" {
+                print_stack_indexed(&current_stack, None, st);
+                return (true, current_stack.len());
+            }
+            if cmd == "/vocab" {
+                let _ = cmd_vocab(policy_path, Some(&repo_dir), false);
+                return (true, current_stack.len());
+            }
+            if cmd == "/clear" {
+                if !current_stack.is_empty() || !history_lines.is_empty() {
+                    undo_stack.push(current_stack.clone());
+                }
+                current_stack.clear();
+                history_lines.clear();
+                let _ = send_worker(ReplCmd::SetStack(Vec::new()));
+                println!("{}", st.dim("  (cleared stack and recorded lines)"));
+                return (true, 0);
+            }
+            if cmd == "/undo" {
+                if let Some(prev) = undo_stack.pop() {
+                    current_stack = prev.clone();
+                    history_lines.pop();
+                    let _ = send_worker(ReplCmd::SetStack(prev));
+                    println!("{}", st.dim("  (undid last turn)"));
+                    print_stack_indexed(&current_stack, Some(5), st);
+                } else {
+                    println!("{}", st.dim("  (nothing to undo)"));
+                }
+                return (true, current_stack.len());
+            }
+            if cmd == "/doc" {
+                let Some(word_name) = rest.first() else {
+                    eprintln!("{} usage: /doc <WORD>", err_st.red("error:"));
+                    return (true, current_stack.len());
+                };
+                if let Some(info) = helper_ref.get_word(word_name) {
+                    println!("{}  {}", st.bold(&info.name), st.dim(&info.signature));
+                    for wrapped in wrap_lines(&info.description, 88, "  ", "  ") {
+                        println!("{wrapped}");
+                    }
+                    if let Some(ref opts) = info.opts {
+                        for wrapped in wrap_lines(&format!("Options: {opts}"), 88, "  ", "    ") {
+                            println!("{}", st.dim(&wrapped));
+                        }
+                    }
+                    if !info.capabilities.is_empty() {
+                        println!(
+                            "  {} {}",
+                            st.dim("Capabilities:"),
+                            info.capabilities.join(", ")
+                        );
+                    }
+                    if !info.badges.is_empty() {
+                        println!("  {} [{}]", st.dim("Traits:"), info.badges.join("; "));
+                    }
+                    if !info.examples.is_empty() {
+                        println!("  {}", st.dim("Examples:"));
+                        for ex in &info.examples {
+                            println!("    {}", st.cyan(ex));
+                        }
+                    }
+                } else {
+                    eprintln!(
+                        "{} word '{}' is unknown or disallowed by the active policy",
+                        err_st.red("✗"),
+                        word_name
+                    );
+                }
+                return (true, current_stack.len());
+            }
+            if cmd == "/save" {
+                let Some(word_name) = rest.first() else {
+                    eprintln!("{} usage: /save <NAME> [intent...]", err_st.red("error:"));
+                    return (true, current_stack.len());
+                };
+                if history_lines.is_empty() {
+                    eprintln!(
+                        "{} no recorded Forthic lines to save since last /clear",
+                        err_st.red("error:")
+                    );
+                    return (true, current_stack.len());
+                }
+                let intent = if rest.len() > 1 {
+                    rest[1..].join(" ")
+                } else {
+                    format!("Saved word {word_name}")
+                };
+                let req_mods = collect_required_modules_from_lines(&history_lines, &policy.modules);
+                let header = if req_mods.is_empty() {
+                    String::new()
+                } else {
+                    format!("# requires: {}\n", req_mods.join(", "))
+                };
+                let body = history_lines.join(" ");
+                let definition = format!("{header}: {word_name} {body} ;");
+
+                // Verify definition statically before persisting
+                let verify_interp = build_interpreter(&repo_dir, None, &policy);
+                let prog = match verify_interp.compile(&definition) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{} compile failed: {e}", err_st.red("✗ BLOCKED"));
+                        return (true, current_stack.len());
+                    }
+                };
+                let rep = verify(&prog, &policy);
+                if !rep.ok {
+                    print_verify_report("forthix /save", &rep);
+                    return (true, current_stack.len());
+                }
+                let vocabs: BTreeSet<String> = rep.requires.iter().cloned().collect();
+                match CrystallizeStore::open(&store_path)
+                    .and_then(|s| s.save(&intent, &vocabs, &definition, &rep.capabilities))
+                {
+                    Ok(id) => {
+                        let _ = send_worker(ReplCmd::DefineSaved(definition));
+                        let caps: Vec<String> =
+                            rep.capabilities.iter().map(format_capability).collect();
+                        helper_ref.add_custom_word(
+                            (*word_name).to_string(),
+                            "( ... -- ... )",
+                            format!("Saved word: {intent}"),
+                            caps,
+                        );
+                        println!(
+                            "{} Saved {} (id={id}) to {}",
+                            st.green("✓"),
+                            st.bold(word_name),
+                            st.dim(&store_path.display().to_string())
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("{} failed saving word: {e}", err_st.red("error:"));
+                    }
+                }
+                return (true, current_stack.len());
+            }
+
+            // `/<n>` (e.g. `/0`, `/1`) or `/show <n>`
+            let zoom_idx: Option<usize> = if cmd == "/show" {
+                rest.first().and_then(|s| s.parse::<usize>().ok())
+            } else {
+                cmd.strip_prefix('/').and_then(|s| s.parse::<usize>().ok())
+            };
+            if let Some(idx) = zoom_idx {
+                if idx < current_stack.len() {
+                    let val = &current_stack[current_stack.len() - 1 - idx];
+                    println!("{}", format_human_result(val, st));
+                } else {
+                    eprintln!(
+                        "{} stack index [{idx}] out of range (depth: {})",
+                        err_st.red("error:"),
+                        current_stack.len()
+                    );
+                }
+                return (true, current_stack.len());
+            }
+
+            eprintln!(
+                "{} unknown command '{}' (try /help)",
+                err_st.red("error:"),
+                cmd
+            );
+            return (true, current_stack.len());
+        }
+
+        // Forthic evaluation turn (verify -> Landlocked execute)
+        let prev_snapshot = current_stack.clone();
+        match send_worker(ReplCmd::Eval(trimmed.to_string())) {
+            Some(ReplReply::EvalOk {
+                stack,
+                report,
+                duration_ms,
+                defined_words,
+            }) => {
+                undo_stack.push(prev_snapshot);
+                history_lines.push(trimmed.to_string());
+                current_stack = stack;
+                for wname in defined_words {
+                    helper_ref.add_custom_word(
+                        wname,
+                        "( ... -- ... )",
+                        "Session-defined word",
+                        Vec::new(),
+                    );
+                }
+                print_stack_indexed(&current_stack, Some(5), st);
+                let caps_summary = if report.capabilities.is_empty() {
+                    "pure".to_string()
+                } else {
+                    format_caps_list(&report.capabilities)
+                };
+                println!(
+                    "{} {}",
+                    st.green("✓"),
+                    st.dim(&format!("{caps_summary} · {sb_label} · {duration_ms:.1} ms"))
+                );
+            }
+            Some(ReplReply::EvalErr {
+                stage,
+                message,
+                report,
+            }) => {
+                if let Some(rep) = report {
+                    if !rep.ok {
+                        eprintln!("{} {}", err_st.red("✗ BLOCKED"), rep.summary);
+                        for v in &rep.violations {
+                            eprintln!("  {} {v}", err_st.red("•"));
+                        }
+                    } else {
+                        eprintln!("{} ({stage}) {message}", err_st.red("✗ ERROR"));
+                    }
+                } else {
+                    eprintln!("{} ({stage}) {message}", err_st.red("✗ BLOCKED"));
+                }
+            }
+            _ => {
+                eprintln!("{} REPL worker disconnected", err_st.red("error:"));
+                return (false, current_stack.len());
+            }
+        }
+        (true, current_stack.len())
+    };
+
+    if io::stdin().is_terminal() {
+        let mut rl = match Editor::<ReplHelper, DefaultHistory>::new() {
+            Ok(ed) => ed,
+            Err(e) => {
+                eprintln!("{} failed initializing line editor: {e}", err_st.red("error:"));
+                let _ = send_worker(ReplCmd::Quit);
+                let _ = worker_handle.join();
+                return ExitCode::from(1);
+            }
+        };
+        rl.set_helper(Some(helper));
+
+        let hist_path = std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join(".local/state/forthix")
+                .join("repl_history.txt")
+        });
+        if let Some(ref hp) = hist_path {
+            let _ = rl.load_history(hp);
+        }
+
+        let mut stack_depth: usize = 0;
+        loop {
+            let prompt = if stack_depth == 0 {
+                "fx> ".to_string()
+            } else {
+                format!("fx({stack_depth})> ")
+            };
+            match rl.readline(&prompt) {
+                Ok(line) => {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let _ = rl.add_history_entry(trimmed);
+                    }
+                    let (cont, depth) = {
+                        let h = rl.helper_mut().expect("repl helper");
+                        handle_line(&line, h)
+                    };
+                    stack_depth = depth;
+                    if !cont {
+                        break;
+                    }
+                }
+                Err(ReadlineError::Interrupted) => {
+                    println!("{}", st.dim("^C (use /quit or Ctrl-D to exit)"));
+                }
+                Err(ReadlineError::Eof) => break,
+                Err(e) => {
+                    eprintln!("{} readline error: {e}", err_st.red("error:"));
+                    break;
+                }
+            }
+        }
+
+        if let Some(ref hp) = hist_path {
+            if let Some(parent) = hp.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = rl.save_history(hp);
+        }
+    } else {
+        // Non-TTY / piped fallback (zero rustyline escape sequences)
+        let stdin = io::stdin();
+        for line_res in stdin.lock().lines() {
+            let Ok(line) = line_res else {
+                break;
+            };
+            let (cont, _) = handle_line(&line, &mut helper);
+            if !cont {
+                break;
+            }
+        }
+    }
+
+    let _ = send_worker(ReplCmd::Quit);
+    let _ = worker_handle.join();
+    ExitCode::SUCCESS
 }

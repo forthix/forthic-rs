@@ -224,6 +224,58 @@ impl CrystallizeStore {
         Ok(results)
     }
 
+    /// List all saved entries whose `active_vocabularies` are a subset of
+    /// `allowed_vocabularies`, ordered by hits descending.
+    pub fn list_allowed(
+        &self,
+        allowed_vocabularies: &BTreeSet<String>,
+    ) -> Result<Vec<CrystallizedEntry>, CrystallizeError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT
+                id,
+                intent,
+                active_vocabularies,
+                forthic_pipeline,
+                verified_caps,
+                created_at,
+                hits
+            FROM crystallized_pipelines
+            ORDER BY hits DESC, id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let id: i64 = row.get(0)?;
+            let intent: String = row.get(1)?;
+            let vocabs_raw: String = row.get(2)?;
+            let forthic_pipeline: String = row.get(3)?;
+            let caps_raw: String = row.get(4)?;
+            let created_at: String = row.get(5)?;
+            let hits: i64 = row.get(6)?;
+            Ok((id, intent, vocabs_raw, forthic_pipeline, caps_raw, created_at, hits))
+        })?;
+
+        let mut results = Vec::new();
+        for row_res in rows {
+            let (id, intent, vocabs_raw, forthic_pipeline, caps_raw, created_at, hits) = row_res?;
+            let active_vocabularies: BTreeSet<String> = serde_json::from_str(&vocabs_raw)?;
+            if !active_vocabularies.is_subset(allowed_vocabularies) {
+                continue;
+            }
+            let verified_caps: CapabilitySet = serde_json::from_str(&caps_raw)?;
+            results.push(CrystallizedEntry {
+                id,
+                intent,
+                active_vocabularies,
+                forthic_pipeline,
+                verified_caps,
+                created_at,
+                hits: hits.max(0) as u64,
+            });
+        }
+        Ok(results)
+    }
+
     /// Increment the usage hit counter for crystallized pipeline `id` and return
     /// the updated hit count.
     pub fn record_hit(&self, id: i64) -> Result<u64, CrystallizeError> {

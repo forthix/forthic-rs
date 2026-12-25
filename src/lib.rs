@@ -11,6 +11,8 @@
 
 #[cfg(feature = "crystallize")]
 pub mod crystallize;
+#[cfg(feature = "cli")]
+pub mod repl;
 pub mod errors;
 pub mod interpreter;
 #[cfg(feature = "jsonrpc")]

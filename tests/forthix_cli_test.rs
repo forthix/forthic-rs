@@ -458,3 +458,90 @@ fn test_forthix_init_vocab_and_zero_flag_inline_run() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_forthix_repl_piped_multiturn_save_undo_and_policy_block() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let (root, repo, _policy_path, _script_path) = setup_cli_workspace("forthix-repl-test");
+    fs::write(repo.join("nonempty.md"), "hello repl").unwrap();
+    fs::write(repo.join("empty.md"), "").unwrap();
+
+    // Initialize read-only `.forthix/policy.toml`
+    let init = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["init"])
+        .output()
+        .expect("run forthix init");
+    assert!(init.status.success());
+
+    // 1. Multi-turn piped session: fs.RECENT -> FILTER -> /0 -> /doc -> /undo -> /save -> /clear -> invoke saved word -> /quit
+    let script = "\
+fs.RECENT
+( .size GET 0 > ) FILTER
+/0
+/doc fs.RECENT
+/save NONEMPTY-RECENT Find non-empty recent files
+/undo
+/clear
+NONEMPTY-RECENT
+/quit
+";
+    let mut child = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn forthix repl");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().expect("wait for repl");
+    assert!(
+        out.status.success(),
+        "repl failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("forthix REPL"));
+    assert!(stdout.contains("nonempty.md"));
+    assert!(stdout.contains("fs.RECENT"));
+    assert!(stdout.contains("Saved NONEMPTY-RECENT"));
+    assert!(stdout.contains("(undid last turn)"));
+    assert!(repo.join(".forthix/words.sqlite").exists());
+
+    // 2. Policy block leaves persistent stack untouched
+    let block_script = "\
+2 3 +
+\"hack\" \"nonempty.md\" fs.WRITE
+/stack
+/quit
+";
+    let mut child2 = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn forthix repl for block test");
+    child2
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(block_script.as_bytes())
+        .unwrap();
+    let out2 = child2.wait_with_output().expect("wait for repl 2");
+    assert!(out2.status.success());
+    let stderr2 = String::from_utf8_lossy(&out2.stderr);
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert!(stderr2.contains("BLOCKED"), "expected BLOCKED on stderr, got: {stderr2}");
+    assert!(stdout2.contains("[0] Int  5"), "stack should remain untouched: {stdout2}");
+
+    let _ = fs::remove_dir_all(&root);
+}
