@@ -164,6 +164,9 @@ enum Commands {
         /// Repository / workspace root (defaults to ".")
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// Optional SQLite store path for saved words/workflows (auto-discovers .forthix/words.sqlite if present)
+        #[arg(long = "store", alias = "crystallize-db")]
+        store: Option<PathBuf>,
         /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
@@ -184,6 +187,9 @@ enum Commands {
         /// Optional GitHub issues JSON fixture path for offline replay
         #[arg(long)]
         fixture: Option<PathBuf>,
+        /// Optional SQLite store path for preloading saved words (auto-discovers .forthix/words.sqlite if present)
+        #[arg(long = "store", alias = "crystallize-db")]
+        store: Option<PathBuf>,
         /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
@@ -204,6 +210,9 @@ enum Commands {
         /// Optional GitHub issues JSON fixture path for offline replay
         #[arg(long)]
         fixture: Option<PathBuf>,
+        /// Optional SQLite store path for preloading saved words (auto-discovers .forthix/words.sqlite if present)
+        #[arg(long = "store", alias = "crystallize-db")]
+        store: Option<PathBuf>,
         /// Emit machine-readable JSON output
         #[arg(long)]
         json: bool,
@@ -227,6 +236,9 @@ enum Commands {
         /// Optional SQLite store path for saved words/workflows (auto-discovers .forthix/words.sqlite if present)
         #[arg(long = "store", alias = "crystallize-db")]
         store: Option<PathBuf>,
+        /// Save the verified pipeline as a reusable named word (e.g. --save RELEASE-AUDIT)
+        #[arg(long)]
+        save: Option<String>,
         /// Natural-language intent label when saving the verified word/workflow
         #[arg(long)]
         intent: Option<String>,
@@ -281,13 +293,19 @@ fn main() -> ExitCode {
     };
     match command {
         Commands::Init { repo, force } => cmd_init(repo.as_deref(), force),
-        Commands::Vocab { policy, repo, json } => cmd_vocab(policy.as_deref(), repo.as_deref(), json),
+        Commands::Vocab {
+            policy,
+            repo,
+            store,
+            json,
+        } => cmd_vocab(policy.as_deref(), repo.as_deref(), store.as_deref(), json),
         Commands::Verify {
             input,
             eval,
             policy,
             repo,
             fixture,
+            store,
             json,
         } => cmd_verify(
             input.as_deref(),
@@ -295,6 +313,7 @@ fn main() -> ExitCode {
             policy.as_deref(),
             repo.as_deref(),
             fixture.as_deref(),
+            store.as_deref(),
             json,
         ),
         Commands::Plan {
@@ -303,6 +322,7 @@ fn main() -> ExitCode {
             policy,
             repo,
             fixture,
+            store,
             json,
         } => cmd_plan(
             input.as_deref(),
@@ -310,6 +330,7 @@ fn main() -> ExitCode {
             policy.as_deref(),
             repo.as_deref(),
             fixture.as_deref(),
+            store.as_deref(),
             json,
         ),
         Commands::Run {
@@ -319,6 +340,7 @@ fn main() -> ExitCode {
             repo,
             fixture,
             store,
+            save,
             intent,
             no_sandbox,
             quiet,
@@ -331,6 +353,7 @@ fn main() -> ExitCode {
             repo.as_deref(),
             fixture.as_deref(),
             store.as_deref(),
+            save.as_deref(),
             intent.as_deref(),
             no_sandbox,
             quiet,
@@ -800,7 +823,12 @@ fn cmd_init(repo: Option<&Path>, force: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) -> ExitCode {
+fn cmd_vocab(
+    policy_path: Option<&Path>,
+    repo: Option<&Path>,
+    store: Option<&Path>,
+    json_out: bool,
+) -> ExitCode {
     let st = Style::stdout();
     let err_st = Style::stderr();
     let started = Instant::now();
@@ -812,8 +840,10 @@ fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) ->
             return ExitCode::from(2);
         }
     };
+    let effective_store = resolve_store_path(store, repo_dir);
 
-    let interp = build_interpreter(repo_dir, None, &policy);
+    let mut interp = build_interpreter(repo_dir, None, &policy);
+    let saved_words = preload_saved_words(&mut interp, &policy, effective_store.as_deref());
     let app = interp.get_app_module();
 
     // Policy-masked host vocabulary V^{-1}(P): include only words in `policy.modules`
@@ -882,6 +912,7 @@ fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) ->
             "policy": policy_source,
             "modules": policy.modules,
             "host": host_json,
+            "saved": saved_words,
             "core": core_json,
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -919,6 +950,20 @@ fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) ->
                 }
             }
         }
+        if !saved_words.is_empty() {
+            println!("\n{}", st.bold_cyan("[saved]"));
+            for sw in &saved_words {
+                let caps = if sw.capabilities.is_empty() {
+                    "pure".to_string()
+                } else {
+                    sw.capabilities.join(", ")
+                };
+                println!("  {}  {}", st.bold(&sw.name), st.dim(&format!("[cap: {caps}]")));
+                for wrapped in wrap_lines(&sw.intent, 88, "    ", "    ") {
+                    println!("{}", st.dim(&wrapped));
+                }
+            }
+        }
         println!("\n{}", st.bold_cyan("[core]"));
         for (group, words) in &core_sections {
             println!("  {}", st.dim(&format!("{group}:")));
@@ -929,6 +974,100 @@ fn cmd_vocab(policy_path: Option<&Path>, repo: Option<&Path>, json_out: bool) ->
     }
 
     ExitCode::SUCCESS
+}
+
+fn resolve_store_path(explicit: Option<&Path>, repo_dir: &Path) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.to_path_buf());
+    }
+    let default_db = repo_dir.join(".forthix/words.sqlite");
+    if default_db.exists() {
+        Some(default_db)
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SavedWordSummary {
+    name: String,
+    intent: String,
+    capabilities: Vec<String>,
+}
+
+/// Preload all policy-allowed named saved words (`: NAME ... ;`) from `store_path`
+/// into `interp` *before* verification/execution or Landlock confinement.
+fn preload_saved_words(
+    interp: &mut Interpreter,
+    policy: &Policy,
+    store_path: Option<&Path>,
+) -> Vec<SavedWordSummary> {
+    let Some(db_path) = store_path else {
+        return Vec::new();
+    };
+    if !db_path.exists() {
+        return Vec::new();
+    }
+    let Ok(store) = CrystallizeStore::open(db_path) else {
+        return Vec::new();
+    };
+    let Ok(entries) = store.list_allowed(&policy.modules) else {
+        return Vec::new();
+    };
+
+    let mut seen = BTreeSet::new();
+    let mut loaded = Vec::new();
+    for entry in entries {
+        let Some(name) = extract_defined_word_name(&entry.forthic_pipeline) else {
+            continue;
+        };
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let Ok(prog) = interp.compile(&entry.forthic_pipeline) else {
+            continue;
+        };
+        let rep = verify(&prog, policy);
+        if !rep.ok {
+            continue;
+        }
+        if interp.execute_compiled(&prog).is_err() {
+            continue;
+        }
+        let mut caps = CapabilitySet::empty();
+        for def in &prog.definitions {
+            caps.extend_from(&def.capabilities());
+        }
+        if caps.is_empty() {
+            caps = entry.verified_caps.clone();
+        }
+        let cap_strs: Vec<String> = caps.iter().map(format_capability).collect();
+        loaded.push(SavedWordSummary {
+            name,
+            intent: entry.intent,
+            capabilities: cap_strs,
+        });
+    }
+    loaded
+}
+
+/// Wrap `code` as a reusable `: NAME ... ;` definition (preserving `# requires:`),
+/// unless `code` already defines a named word.
+fn wrap_as_named_definition(name: &str, code: &str, requires: &[String]) -> String {
+    if extract_defined_word_name(code).is_some() {
+        return code.trim().to_string();
+    }
+    let body_lines: Vec<&str> = code
+        .lines()
+        .map(str::trim)
+        .filter(|ln| !ln.is_empty() && !ln.starts_with("# requires:"))
+        .collect();
+    let header = if requires.is_empty() {
+        String::new()
+    } else {
+        format!("# requires: {}\n", requires.join(", "))
+    };
+    format!("{header}: {name}\n{}\n;", body_lines.join("\n"))
 }
 
 fn format_caps_list(caps: &CapabilitySet) -> String {
@@ -951,6 +1090,7 @@ fn cmd_verify(
     policy_path: Option<&Path>,
     repo: Option<&Path>,
     fixture: Option<&Path>,
+    store: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
     let err_st = Style::stderr();
@@ -971,8 +1111,10 @@ fn cmd_verify(
         }
     };
     let loc = count_code_loc(&script);
+    let effective_store = resolve_store_path(store, repo_dir);
 
-    let interp = build_interpreter(repo_dir, fixture, &policy);
+    let mut interp = build_interpreter(repo_dir, fixture, &policy);
+    let _ = preload_saved_words(&mut interp, &policy, effective_store.as_deref());
     let program = match interp.compile(&script) {
         Ok(p) => p,
         Err(e) => {
@@ -1069,6 +1211,7 @@ fn cmd_plan(
     policy_path: Option<&Path>,
     repo: Option<&Path>,
     fixture: Option<&Path>,
+    store: Option<&Path>,
     json_out: bool,
 ) -> ExitCode {
     let st = Style::stdout();
@@ -1090,8 +1233,10 @@ fn cmd_plan(
         }
     };
     let loc = count_code_loc(&script);
+    let effective_store = resolve_store_path(store, repo_dir);
 
     let mut interp = build_interpreter(repo_dir, fixture, &policy);
+    let _ = preload_saved_words(&mut interp, &policy, effective_store.as_deref());
     let program = match interp.compile(&script) {
         Ok(p) => p,
         Err(e) => {
@@ -1222,6 +1367,7 @@ struct RunReceipt {
     llm_calls: usize,
     plumbing_tokens: usize,
     saved_id: Option<i64>,
+    saved_name: Option<String>,
     actions: Vec<String>,
     trace: Vec<TraceEvent>,
 }
@@ -1234,6 +1380,7 @@ fn cmd_run(
     repo: Option<&Path>,
     fixture: Option<&Path>,
     store_path: Option<&Path>,
+    save_name: Option<&str>,
     intent: Option<&str>,
     no_sandbox: bool,
     quiet: bool,
@@ -1257,11 +1404,14 @@ fn cmd_run(
             return ExitCode::from(2);
         }
     };
-    // Auto-discover `<repo>/.forthix/words.sqlite` if present when `--store` is omitted
-    let discovered_store = repo_dir.join(".forthix/words.sqlite");
+    // Preload store: explicit `--store`, else `<repo>/.forthix/words.sqlite` if it exists
+    let preload_store = resolve_store_path(store_path, &repo_dir);
+    // Save target store: explicit `--store`, else `<repo>/.forthix/words.sqlite` if `--save` or `--intent` is passed
+    let default_store = repo_dir.join(".forthix/words.sqlite");
     let effective_store: Option<PathBuf> = match store_path {
         Some(p) => Some(p.to_path_buf()),
-        None if intent.is_some() && discovered_store.exists() => Some(discovered_store),
+        None if save_name.is_some() => Some(default_store),
+        None if intent.is_some() && default_store.exists() => Some(default_store),
         None => None,
     };
 
@@ -1269,6 +1419,7 @@ fn cmd_run(
     let policy_for_thread = policy.clone();
     let script_for_thread = script.clone();
     let repo_for_thread = repo_dir.clone();
+    let preload_store_for_thread = preload_store.clone();
     let loc = count_code_loc(&script);
 
     // If an external LLM backend is configured (HTTP or FORTHIX_LLM_CMD), proxy
@@ -1294,6 +1445,11 @@ fn cmd_run(
             fixture_owned.as_deref(),
             &policy_for_thread,
             llm_override,
+        );
+        let _ = preload_saved_words(
+            &mut interp,
+            &policy_for_thread,
+            preload_store_for_thread.as_deref(),
         );
         let program = interp
             .compile(&script_for_thread)
@@ -1427,7 +1583,12 @@ fn cmd_run(
             if let Some(ref db_path) = effective_store {
                 let intent_label = intent
                     .map(ToString::to_string)
+                    .or_else(|| save_name.map(ToString::to_string))
                     .unwrap_or_else(|| input_label.clone());
+                let to_save = match save_name {
+                    Some(name) => wrap_as_named_definition(name, &script, &report.requires),
+                    None => script.clone(),
+                };
                 let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
                 if let Some(parent) = db_path.parent() {
                     if !parent.as_os_str().is_empty() {
@@ -1435,7 +1596,7 @@ fn cmd_run(
                     }
                 }
                 match CrystallizeStore::open(db_path)
-                    .and_then(|s| s.save(&intent_label, &vocabs, &script, &report.capabilities))
+                    .and_then(|s| s.save(&intent_label, &vocabs, &to_save, &report.capabilities))
                 {
                     Ok(id) => saved_id = Some(id),
                     Err(e) => {
@@ -1466,6 +1627,8 @@ fn cmd_run(
                     llm_calls,
                     plumbing_tokens: 0,
                     saved_id,
+                    saved_name: saved_id
+                        .and_then(|_| save_name.map(|n| n.trim().to_string())),
                     actions,
                     trace: events,
                 };
@@ -1998,7 +2161,12 @@ fn cmd_mcp(
                 let (payload, is_error) = match name {
                     "forthix_vocab" => {
                         let t0 = Instant::now();
-                        let res = mcp_tool_vocab(&repo_dir, fixture, &policy);
+                        let res = mcp_tool_vocab(
+                            &repo_dir,
+                            fixture,
+                            &policy,
+                            Some(store_path.as_path()),
+                        );
                         emit_if_enabled(&TelemetryEvent::new(
                             "mcp",
                             "vocab",
@@ -2014,7 +2182,13 @@ fn cmd_mcp(
                         ));
                         (res, false)
                     }
-                    "forthix_verify" => mcp_tool_verify(&repo_dir, fixture, &policy, &args),
+                    "forthix_verify" => mcp_tool_verify(
+                        &repo_dir,
+                        fixture,
+                        &policy,
+                        Some(store_path.as_path()),
+                        &args,
+                    ),
                     "forthix_run" => mcp_tool_run(
                         &repo_dir,
                         fixture,
@@ -2088,6 +2262,7 @@ fn mcp_tool_definitions() -> serde_json::Value {
                 "type": "object",
                 "properties": {
                     "code": { "type": "string", "description": "Forthic v1.0 script to execute (optional if intent matches a saved word/workflow)" },
+                    "save_name": { "type": "string", "description": "Optional word name (e.g. 'RELEASE-AUDIT') to save this verified workflow as a reusable named word in .forthix/words.sqlite" },
                     "intent": { "type": "string", "description": "Natural-language intent for saved word/workflow lookup or save" },
                     "dry_run": { "type": "boolean", "description": "Preview planned writes/LLM calls without touching disk" }
                 }
@@ -2096,8 +2271,14 @@ fn mcp_tool_definitions() -> serde_json::Value {
     ])
 }
 
-fn mcp_tool_vocab(repo: &Path, fixture: Option<&Path>, policy: &Policy) -> serde_json::Value {
-    let interp = build_interpreter(repo, fixture, policy);
+fn mcp_tool_vocab(
+    repo: &Path,
+    fixture: Option<&Path>,
+    policy: &Policy,
+    store_path: Option<&Path>,
+) -> serde_json::Value {
+    let mut interp = build_interpreter(repo, fixture, policy);
+    let saved_words = preload_saved_words(&mut interp, policy, store_path);
     let app = interp.get_app_module();
     let allowed_modules: Vec<String> = policy.modules.iter().cloned().collect();
 
@@ -2126,13 +2307,25 @@ fn mcp_tool_vocab(repo: &Path, fixture: Option<&Path>, policy: &Policy) -> serde
     }
     words.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
 
-    let concise_prompt = forthic::vocab::format_llm_vocab(&interp, &policy.modules);
+    let mut concise_prompt = forthic::vocab::format_llm_vocab(&interp, &policy.modules);
+    if !saved_words.is_empty() {
+        concise_prompt.push_str("\n[saved] Preloaded reusable words (call directly & compose):\n");
+        for sw in &saved_words {
+            let caps = if sw.capabilities.is_empty() {
+                "pure".to_string()
+            } else {
+                sw.capabilities.join(", ")
+            };
+            concise_prompt.push_str(&format!("  {} | {} | [cap: {caps}]\n", sw.name, sw.intent));
+        }
+    }
     serde_json::json!({
         "ok": true,
         "modules": allowed_modules,
         "flow_pattern": flow_pattern,
         "prompt": concise_prompt,
         "words": words,
+        "saved": saved_words,
     })
 }
 
@@ -2140,6 +2333,7 @@ fn mcp_tool_verify(
     repo: &Path,
     fixture: Option<&Path>,
     policy: &Policy,
+    store_path: Option<&Path>,
     args: &serde_json::Value,
 ) -> (serde_json::Value, bool) {
     let t0 = Instant::now();
@@ -2150,7 +2344,8 @@ fn mcp_tool_verify(
         );
     };
     let loc = count_code_loc(code);
-    let interp = build_interpreter(repo, fixture, policy);
+    let mut interp = build_interpreter(repo, fixture, policy);
+    let _ = preload_saved_words(&mut interp, policy, store_path);
     let program = match interp.compile(code) {
         Ok(p) => p,
         Err(e) => {
@@ -2215,6 +2410,11 @@ where
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     let intent = args.get("intent").and_then(serde_json::Value::as_str);
+    let save_name = args
+        .get("save_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let mut saved_hit = false;
     let mut saved_id: Option<i64> = None;
 
@@ -2238,7 +2438,12 @@ where
                         }
                         saved_hit = true;
                         saved_id = Some(entry.id);
-                        entry.forthic_pipeline
+                        // If the saved entry is a `: NAME ... ;` definition, invoke `NAME` on replay
+                        if let Some(word_name) = extract_defined_word_name(&entry.forthic_pipeline) {
+                            format!("{}\n{word_name}", entry.forthic_pipeline)
+                        } else {
+                            entry.forthic_pipeline
+                        }
                     }
                     Ok(_) => {
                         return (
@@ -2271,6 +2476,7 @@ where
     let fixture_owned = fixture.map(Path::to_path_buf);
     let policy_owned = policy.clone();
     let code_for_thread = code.clone();
+    let store_for_thread = store_path.map(Path::to_path_buf);
 
     // 4-tier zero-tools `llm.ASK` resolution:
     // 1. MCP `sampling/createMessage` (if client advertised `capabilities.sampling`)
@@ -2300,6 +2506,7 @@ where
             &policy_owned,
             llm_override,
         );
+        let _ = preload_saved_words(&mut interp, &policy_owned, store_for_thread.as_deref());
         let program = interp
             .compile(&code_for_thread)
             .map_err(|e| (None, format!("compile failed: {e}")))?;
@@ -2424,18 +2631,24 @@ where
         }
         Ok(Ok((report, sandbox, steps, llm_calls, stack_top, result_json, events))) => {
             if !dry_run && !saved_hit {
-                if let (Some(intent_label), Some(db_path)) = (intent, store_path) {
-                    let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
-                    if let Some(parent) = db_path.parent() {
-                        if !parent.as_os_str().is_empty() {
-                            let _ = fs::create_dir_all(parent);
+                if let Some(db_path) = store_path {
+                    if let Some(label) = intent.or(save_name) {
+                        let to_save = match save_name {
+                            Some(name) => wrap_as_named_definition(name, &code, &report.requires),
+                            None => code.clone(),
+                        };
+                        let vocabs: BTreeSet<String> = report.requires.iter().cloned().collect();
+                        if let Some(parent) = db_path.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                let _ = fs::create_dir_all(parent);
+                            }
                         }
-                    }
-                    if let Ok(store) = CrystallizeStore::open(db_path) {
-                        if let Ok(id) =
-                            store.save(intent_label, &vocabs, &code, &report.capabilities)
-                        {
-                            saved_id = Some(id);
+                        if let Ok(store) = CrystallizeStore::open(db_path) {
+                            if let Ok(id) =
+                                store.save(label, &vocabs, &to_save, &report.capabilities)
+                            {
+                                saved_id = Some(id);
+                            }
                         }
                     }
                 }
@@ -2470,6 +2683,7 @@ where
                     "plumbing_tokens": 0,
                     "saved_hit": saved_hit,
                     "saved_id": saved_id,
+                    "saved_name": save_name,
                     "stack_top": stack_top,
                     "actions": actions,
                 }),
@@ -2957,7 +3171,7 @@ fn cmd_repl(
                     return (true, try_stack.len(), None);
                 }
                 if cmd == "/vocab" {
-                    let _ = cmd_vocab(policy_path, Some(&repo_dir), false);
+                    let _ = cmd_vocab(policy_path, Some(&repo_dir), Some(&store_path), false);
                     return (true, try_stack.len(), None);
                 }
                 if cmd == "/clear" {

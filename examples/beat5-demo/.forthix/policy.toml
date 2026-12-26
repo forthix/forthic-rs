@@ -1,0 +1,13 @@
+# Scoped policy for the Beat 5 Release Audit demo workspace.
+# Allows reading the repo, running git, fetching GitHub issues, calling pure llm.ASK,
+# and writing reports strictly under `reports/`. Blocks `fs.RM` and arbitrary network egress.
+
+modules = ["fs", "git", "github", "llm"]
+forbidden_tag_pairs = [["untrusted:input", "secret:read"]]
+
+[capabilities]
+fs_read = ["."]
+fs_write = ["reports/"]
+net = ["api.github.com"]
+llm_ask = true
+process_exec = ["git"]

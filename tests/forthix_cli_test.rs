@@ -598,3 +598,92 @@ fs.RECENT
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_forthix_cli_save_flag_preloads_in_vocab_and_composes() {
+    let (root, repo, _policy_path, _script_path) = setup_cli_workspace("forthix-cli-save-compose");
+    fs::write(
+        repo.join("issues.json"),
+        r#"[
+            { "id": 1, "priority": "P0", "owner": "alice" },
+            { "id": 2, "priority": "P1", "owner": "bob" },
+            { "id": 3, "priority": "P0", "owner": "carol" }
+        ]"#,
+    )
+    .unwrap();
+
+    // Initialize `.forthix/policy.toml` (read-only fs + git)
+    let init = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["init"])
+        .output()
+        .expect("run forthix init");
+    assert!(init.status.success());
+
+    // 1. Save a named word via `forthix run --save RELEASE-AUDIT`
+    let save_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args([
+            "run",
+            "--save",
+            "RELEASE-AUDIT",
+            "--intent",
+            "Load release audit issues",
+            "--json",
+            "# requires: fs\n\"issues.json\" fs.READ FROM-JSON",
+        ])
+        .output()
+        .expect("run forthix run --save");
+    assert!(
+        save_out.status.success(),
+        "save failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&save_out.stdout),
+        String::from_utf8_lossy(&save_out.stderr)
+    );
+    let save_json: serde_json::Value = serde_json::from_slice(&save_out.stdout).unwrap();
+    assert_eq!(save_json["ok"], true);
+    assert_eq!(save_json["saved_name"], "RELEASE-AUDIT");
+    assert!(save_json["saved_id"].as_i64().is_some());
+    assert!(repo.join(".forthix/words.sqlite").exists());
+
+    // 2. `forthix vocab` lists RELEASE-AUDIT under [saved]
+    let vocab_human = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["vocab"])
+        .output()
+        .expect("run forthix vocab");
+    assert!(vocab_human.status.success());
+    let vocab_str = String::from_utf8_lossy(&vocab_human.stdout);
+    assert!(vocab_str.contains("[saved]"));
+    assert!(vocab_str.contains("RELEASE-AUDIT"));
+
+    // 3. `forthix verify` and `forthix run` automatically preload and compose RELEASE-AUDIT
+    let ver_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["verify", "RELEASE-AUDIT ( .priority GET \"P0\" == ) FILTER COUNT"])
+        .output()
+        .expect("verify composed saved word");
+    assert!(
+        ver_out.status.success(),
+        "verify composed failed: {}",
+        String::from_utf8_lossy(&ver_out.stderr)
+    );
+
+    let run_out = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args([
+            "run",
+            "-q",
+            "RELEASE-AUDIT ( .priority GET \"P0\" == ) FILTER COUNT",
+        ])
+        .output()
+        .expect("run composed saved word");
+    assert!(
+        run_out.status.success(),
+        "run composed failed: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "2");
+
+    let _ = fs::remove_dir_all(&root);
+}

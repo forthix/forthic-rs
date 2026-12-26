@@ -627,3 +627,121 @@ fn test_mcp_sampling_capability_routes_llm_ask_over_stdio() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_mcp_save_name_preloads_in_vocab_and_composes_under_landlock() {
+    let (root, repo, _policy_path, _fixture_path, _db_path) = setup_mcp_workspace();
+    fs::write(
+        repo.join("issues.json"),
+        r#"[
+            { "id": 1, "priority": "P0", "owner": "alice", "title": "Fix sandbox" },
+            { "id": 2, "priority": "P1", "owner": "bob",   "title": "Polish docs" },
+            { "id": 3, "priority": "P0", "owner": "alice", "title": "Harden verify" }
+        ]"#,
+    )
+    .unwrap();
+
+    let mut child = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zero-flag forthix mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let init = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": { "name": "save-compose", "version": "1.0" }
+            }
+        }),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "forthix");
+
+    // Turn 1: forthix_run with save_name: "RELEASE-AUDIT"
+    let run1 = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "forthix_run",
+                "arguments": {
+                    "code": "# requires: fs\n\"issues.json\" fs.READ FROM-JSON",
+                    "intent": "Load release audit issues",
+                    "save_name": "RELEASE-AUDIT"
+                }
+            }
+        }),
+    );
+    assert_eq!(run1["result"]["isError"], false);
+    let run1_payload: Value =
+        serde_json::from_str(run1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(run1_payload["ok"], true);
+    assert_eq!(run1_payload["saved_name"], "RELEASE-AUDIT");
+    assert!(run1_payload["saved_id"].as_i64().is_some());
+    assert!(repo.join(".forthix/words.sqlite").exists());
+
+    // Turn 2: forthix_vocab lists RELEASE-AUDIT under saved & in prompt
+    let vocab = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "forthix_vocab", "arguments": {} }
+        }),
+    );
+    assert_eq!(vocab["result"]["isError"], false);
+    let vocab_payload: Value =
+        serde_json::from_str(vocab["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let saved_arr = vocab_payload["saved"].as_array().expect("saved array");
+    assert!(saved_arr.iter().any(|w| w["name"] == "RELEASE-AUDIT"));
+    let prompt = vocab_payload["prompt"].as_str().unwrap();
+    assert!(prompt.contains("[saved]"));
+    assert!(prompt.contains("RELEASE-AUDIT"));
+
+    // Turn 3: forthix_run composes on top of RELEASE-AUDIT under Landlock
+    let compose = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "forthix_run",
+                "arguments": {
+                    "code": "RELEASE-AUDIT ( .priority GET \"P0\" == ) FILTER COUNT"
+                }
+            }
+        }),
+    );
+    assert_eq!(compose["result"]["isError"], false);
+    let compose_payload: Value =
+        serde_json::from_str(compose["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(compose_payload["ok"], true);
+    assert_eq!(compose_payload["result"], 2);
+    #[cfg(all(target_os = "linux", feature = "sandbox"))]
+    assert_eq!(compose_payload["sandbox"], "FullyEnforced");
+
+    drop(stdin);
+    let status = child.wait().expect("wait for save-compose mcp");
+    assert!(status.success());
+
+    let _ = fs::remove_dir_all(&root);
+}
