@@ -2343,7 +2343,7 @@ fn mcp_tool_definitions() -> serde_json::Value {
         },
         {
             "name": "forthix_vocab",
-            "description": "Return active policy-allowed Forthic v1.0 host modules and auto-generated LiftingMeta (descriptions, examples, signatures, and 4-line flow pattern).",
+            "description": "Return active policy-allowed Forthic v1.0 host modules, saved project words, and auto-generated LiftingMeta. Check saved words first before writing new plumbing from scratch.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -2363,7 +2363,7 @@ fn mcp_tool_definitions() -> serde_json::Value {
         },
         {
             "name": "forthix_run",
-            "description": "Verify, enforce Linux Landlock, execute a Forthic v1.0 workflow (or replay a saved word/workflow by intent), and return a structured Per-Run Receipt.",
+            "description": "Verify, enforce Linux Landlock, execute a Forthic v1.0 workflow (or replay a saved word/workflow), and return a structured Per-Run Receipt. Prefer composing multi-step reads/filters/edits into a single call, and pass save_name whenever a workflow is reusable so future turns can call it in one word.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
