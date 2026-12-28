@@ -35,6 +35,7 @@ TODAY.md
 
 # Generated benchmark & eval reports
 benchmarks/out/
+reports/
 
 # Forthix local saved-word SQLite store
 .forthix/*.sqlite

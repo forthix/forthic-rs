@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Initialize a self-contained local git workspace for the Beat 5 Release Audit demo.
+# Initialize a self-contained local git workspace for the Release Audit demo.
 # Usage: ./setup.sh [target_dir]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -74,7 +74,7 @@ EOF
 git add README.md
 git commit -q -m "docs(readme): document zero-flag mcp setup and saved words"
 
-echo "Initialized Beat 5 demo workspace at: $TARGET_DIR"
+echo "Initialized Release Audit demo workspace at: $TARGET_DIR"
 echo ""
 echo "Next steps:"
 echo "  cd \"$TARGET_DIR\""

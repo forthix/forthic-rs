@@ -1,4 +1,4 @@
-# Beat 5 Demo — Compose → Verify → Save → Compose
+# Release Audit Demo — Compose → Verify → Save → Compose
 
 A self-contained workspace demonstrating how a verified Forthic workflow saved as a named word in `.forthix/words.sqlite` becomes immediately discoverable (`forthix vocab` / `forthix_vocab`), replayable in `< 15 ms` with `0` plumbing tokens, and composable in follow-up turns under Linux `Landlock`.
 

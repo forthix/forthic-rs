@@ -1,4 +1,4 @@
-# Scoped policy for the Beat 5 Release Audit demo workspace.
+# Scoped policy for the Release Audit demo workspace.
 # Allows reading the repo, running git, fetching GitHub issues, calling pure llm.ASK,
 # and writing reports strictly under `reports/`. Blocks `fs.RM` and arbitrary network egress.
 
