@@ -445,36 +445,6 @@ fn resolve_input(input: Option<&str>, eval: Option<&str>) -> Result<(String, Str
     Ok((raw.to_string(), "inline".to_string()))
 }
 
-fn forthic_value_to_json(val: &ForthicValue) -> serde_json::Value {
-    match val {
-        ForthicValue::Null => serde_json::Value::Null,
-        ForthicValue::Bool(b) => serde_json::Value::Bool(*b),
-        ForthicValue::Int(i) => serde_json::json!(i),
-        ForthicValue::Float(f) => serde_json::json!(f),
-        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => {
-            serde_json::Value::String(s.clone())
-        }
-        ForthicValue::Array(items) => {
-            serde_json::Value::Array(items.iter().map(forthic_value_to_json).collect())
-        }
-        ForthicValue::Record(map) => {
-            let mut obj = serde_json::Map::new();
-            for (k, v) in map {
-                obj.insert(k.clone(), forthic_value_to_json(v));
-            }
-            serde_json::Value::Object(obj)
-        }
-        ForthicValue::Date(d) => serde_json::Value::String(d.format("%Y-%m-%d").to_string()),
-        ForthicValue::Time(t) => serde_json::Value::String(t.format("%H:%M:%S").to_string()),
-        ForthicValue::DateTime(dt) => serde_json::Value::String(dt.to_rfc3339()),
-        ForthicValue::Duration(d) => serde_json::Value::String(format!("{}s", d.num_seconds())),
-        ForthicValue::Block(_)
-        | ForthicValue::WordOptions(_)
-        | ForthicValue::StartArrayMarker
-        | ForthicValue::StartRecordMarker => serde_json::Value::Null,
-    }
-}
-
 fn truncate_cell(s: &str, max_chars: usize) -> String {
     let single = s.replace(['\r', '\n'], " ");
     if single.chars().count() <= max_chars {
@@ -498,7 +468,7 @@ fn format_table_cell(val: &ForthicValue) -> (String, bool) {
         ForthicValue::DateTime(dt) => (dt.to_rfc3339(), false),
         ForthicValue::Duration(d) => (format!("{}s", d.num_seconds()), true),
         other => (
-            truncate_cell(&forthic_value_to_json(other).to_string(), 48),
+            truncate_cell(&other.to_json().to_string(), 48),
             false,
         ),
     }
@@ -520,7 +490,7 @@ fn format_human_result(val: &ForthicValue, st: Style) -> String {
                 }
             }
             if headers.is_empty() {
-                return serde_json::to_string_pretty(&forthic_value_to_json(val))
+                return serde_json::to_string_pretty(&val.to_json())
                     .unwrap_or_default();
             }
             let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
@@ -587,7 +557,7 @@ fn format_human_result(val: &ForthicValue, st: Style) -> String {
         ForthicValue::Float(f) => f.to_string(),
         ForthicValue::Bool(b) => b.to_string(),
         ForthicValue::Null => "null".to_string(),
-        _ => serde_json::to_string_pretty(&forthic_value_to_json(val)).unwrap_or_default(),
+        _ => serde_json::to_string_pretty(&val.to_json()).unwrap_or_default(),
     }
 }
 
@@ -1676,7 +1646,7 @@ fn cmd_run(
             if json_out {
                 let result_json = stack_top
                     .as_ref()
-                    .map(forthic_value_to_json)
+                    .map(ForthicValue::to_json)
                     .unwrap_or(serde_json::Value::Null);
                 let receipt = RunReceipt {
                     ok: true,
@@ -2675,7 +2645,7 @@ where
         let stack_top = stack_top_val.as_ref().map(|v| format!("{v:?}"));
         let result_json = stack_top_val
             .as_ref()
-            .map(forthic_value_to_json)
+            .map(ForthicValue::to_json)
             .unwrap_or(serde_json::Value::Null);
         let steps = interp.exec_context().steps();
         let llm_calls = interp.exec_context().llm_calls();
@@ -2865,12 +2835,12 @@ fn format_value_compact(val: &ForthicValue) -> String {
             let preview = if items.is_empty() {
                 "[]".to_string()
             } else {
-                truncate_cell(&forthic_value_to_json(val).to_string(), 54)
+                truncate_cell(&val.to_json().to_string(), 54)
             };
             format!("List({})  {preview}", items.len())
         }
         ForthicValue::Record(map) => {
-            let preview = truncate_cell(&forthic_value_to_json(val).to_string(), 54);
+            let preview = truncate_cell(&val.to_json().to_string(), 54);
             format!("Record({})  {preview}", map.len())
         }
         ForthicValue::String(s) | ForthicValue::DotSymbol(s) => {

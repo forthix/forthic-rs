@@ -162,7 +162,7 @@ impl Word for GithubIssuesWord {
                 urlencoding::encode(state)
             );
             let mut req = ureq::get(&url)
-                .set("User-Agent", "forthic-fxsh/1.0")
+                .set("User-Agent", "forthix/1.0")
                 .set("Accept", "application/vnd.github+json");
 
             let token = self

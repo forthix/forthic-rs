@@ -150,7 +150,7 @@ pub fn legacy_word_hint(name: &str) -> Option<&'static str> {
 
 /// Statically compiled Forthic program produced by [`Interpreter::compile`].
 ///
-/// Can be inspected by `fxsh verify` (capabilities, properties, tags, `# requires:`)
+/// Can be inspected by `forthix verify` (capabilities, properties, tags, `# requires:`)
 /// before executing a single word via [`Interpreter::execute_compiled`].
 #[derive(Clone)]
 pub struct CompiledProgram {
@@ -1267,7 +1267,7 @@ impl Interpreter {
     /// executing a single word** or mutating interpreter state.
     ///
     /// Compiles `# requires:` headers, `: NAME ... ;` definitions, nested
-    /// `( ... )` blocks, and top-level word sequences so `fxsh verify` can
+    /// `( ... )` blocks, and top-level word sequences so `forthix verify` can
     /// inspect capabilities, tags, and signatures pre-flight.
     pub fn compile(&self, code: &str) -> Result<CompiledProgram, ForthicError> {
         let requires = parse_requires(code);

@@ -70,7 +70,7 @@ cli = ["clap", "rustyline", "sandbox", "word-store"]
 word-store = ["dep:rusqlite"]
 # JSON-RPC multi-runtime support (see plans/JSONRPC-PLAN.md)
 jsonrpc = ["dep:axum", "dep:http-body-util", "dep:subtle", "dep:tokio"]
-# Linux Landlock filesystem sandboxing (Phase 0 spike -> fxsh kernel enforcement)
+# Linux Landlock filesystem sandboxing (forthix kernel enforcement)
 sandbox = ["dep:landlock"]
 
 [[bin]]

@@ -332,7 +332,7 @@ impl WordProperties {
 // 4. Thin-Region Lifting Metadata
 // ========================================
 
-/// Metadata used by `fxsh` to auto-generate minimal lifted LLM prompts.
+/// Metadata used by `forthix` to auto-generate minimal lifted LLM prompts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiftingMeta {
     pub description: String,

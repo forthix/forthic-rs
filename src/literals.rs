@@ -172,6 +172,40 @@ impl ForthicValue {
             _ => None,
         }
     }
+
+    /// Convert a `ForthicValue` into a `serde_json::Value` for host modules,
+    /// CLI/MCP serialization, and receipts.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            ForthicValue::Null => serde_json::Value::Null,
+            ForthicValue::Bool(b) => serde_json::Value::Bool(*b),
+            ForthicValue::Int(i) => serde_json::json!(i),
+            ForthicValue::Float(f) => serde_json::json!(f),
+            ForthicValue::String(s) | ForthicValue::DotSymbol(s) => {
+                serde_json::Value::String(s.clone())
+            }
+            ForthicValue::Array(items) => {
+                serde_json::Value::Array(items.iter().map(ForthicValue::to_json).collect())
+            }
+            ForthicValue::Record(map) => {
+                let mut obj = serde_json::Map::new();
+                for (k, v) in map {
+                    obj.insert(k.clone(), v.to_json());
+                }
+                serde_json::Value::Object(obj)
+            }
+            ForthicValue::Date(d) => serde_json::Value::String(d.format("%Y-%m-%d").to_string()),
+            ForthicValue::Time(t) => serde_json::Value::String(t.format("%H:%M:%S").to_string()),
+            ForthicValue::DateTime(dt) => serde_json::Value::String(dt.to_rfc3339()),
+            ForthicValue::Duration(d) => {
+                serde_json::Value::String(format!("{}s", d.num_seconds()))
+            }
+            ForthicValue::Block(_)
+            | ForthicValue::WordOptions(_)
+            | ForthicValue::StartArrayMarker
+            | ForthicValue::StartRecordMarker => serde_json::Value::Null,
+        }
+    }
 }
 
 /// Literal handler function type

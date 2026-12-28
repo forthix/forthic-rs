@@ -367,7 +367,7 @@ impl Word for LlmAskWord {
                 cause: None,
             })?;
 
-        let data_json = forthic_value_to_json(&data_val).to_string();
+        let data_json = data_val.to_json().to_string();
         let dry_run = ctx.exec_context().map(|c| c.dry_run).unwrap_or(false);
 
         if dry_run {
@@ -396,34 +396,6 @@ impl Word for LlmAskWord {
         ));
         ctx.stack_push(ForthicValue::String(answer));
         Ok(())
-    }
-}
-
-fn forthic_value_to_json(val: &ForthicValue) -> JsonValue {
-    match val {
-        ForthicValue::Null => JsonValue::Null,
-        ForthicValue::Bool(b) => JsonValue::Bool(*b),
-        ForthicValue::Int(i) => json!(i),
-        ForthicValue::Float(f) => json!(f),
-        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => JsonValue::String(s.clone()),
-        ForthicValue::Array(items) => {
-            JsonValue::Array(items.iter().map(forthic_value_to_json).collect())
-        }
-        ForthicValue::Record(map) => {
-            let mut obj = serde_json::Map::new();
-            for (k, v) in map {
-                obj.insert(k.clone(), forthic_value_to_json(v));
-            }
-            JsonValue::Object(obj)
-        }
-        ForthicValue::Date(d) => JsonValue::String(d.format("%Y-%m-%d").to_string()),
-        ForthicValue::Time(t) => JsonValue::String(t.format("%H:%M:%S").to_string()),
-        ForthicValue::DateTime(dt) => JsonValue::String(dt.to_rfc3339()),
-        ForthicValue::Duration(d) => JsonValue::String(format!("{}s", d.num_seconds())),
-        ForthicValue::Block(_)
-        | ForthicValue::WordOptions(_)
-        | ForthicValue::StartArrayMarker
-        | ForthicValue::StartRecordMarker => JsonValue::Null,
     }
 }
 
