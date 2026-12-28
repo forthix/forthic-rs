@@ -1,6 +1,6 @@
 [package]
 name = "forthic"
-version = "0.6.0"
+version = "1.0.0-alpha.1"
 edition = "2021"
 authors = ["Forthic Contributors"]
 description = "A stack-based, concatenative language for composable transformations"
@@ -13,7 +13,6 @@ categories = ["parser-implementations", "compilers"]
 [dependencies]
 # Error handling
 thiserror = "1.0"
-anyhow = "1.0"
 
 # The interpreter is deliberately synchronous (see plans/JSONRPC-PLAN.md);
 # the async deps below are optional and enter only via the `jsonrpc` feature.
@@ -47,9 +46,8 @@ ureq = { version = "2", features = ["json"] }
 # CLI (optional, for bin)
 clap = { version = "4", features = ["derive"], optional = true }
 rustyline = { version = "12", optional = true }
-colored = { version = "2", optional = true }
 
-# Local SQLite FTS5 crystallization store (optional, enabled by `crystallize` / `cli`)
+# Local SQLite FTS5 word store (optional, enabled by `word-store` / `cli`)
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
 
 # Linux Landlock sandboxing (optional, Linux-only)
@@ -67,9 +65,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 
 [features]
 default = []
-cli = ["clap", "colored", "crystallize", "rustyline", "sandbox"]
-# Local SQLite FTS5 crystallization store (0-token repeat runs)
-crystallize = ["dep:rusqlite"]
+cli = ["clap", "rustyline", "sandbox", "word-store"]
+# Local SQLite FTS5 word store (0-token repeat runs)
+word-store = ["dep:rusqlite"]
 # JSON-RPC multi-runtime support (see plans/JSONRPC-PLAN.md)
 jsonrpc = ["dep:axum", "dep:http-body-util", "dep:subtle", "dep:tokio"]
 # Linux Landlock filesystem sandboxing (Phase 0 spike -> fxsh kernel enforcement)
@@ -113,8 +111,8 @@ name = "sandbox_bridge_test"
 required-features = ["sandbox"]
 
 [[test]]
-name = "crystallize_test"
-required-features = ["crystallize"]
+name = "word_store_test"
+required-features = ["word-store"]
 
 [[bin]]
 name = "forthix"
@@ -152,3 +150,7 @@ required-features = ["cli"]
 # name = "forthic"
 # path = "src/bin/forthic.rs"
 # required-features = ["cli"]
+
+[lints.clippy]
+# ForthicError carries rich source snippets and locations across all targets.
+result_large_err = "allow"

@@ -7,9 +7,9 @@
 //!
 //! Emits both a Markdown summary (`v1-v4-report.md`) and machine-readable JSON
 //! metrics (`v1-v4-metrics.json`) into `--out-dir` (default `benchmarks/out`).
+#![allow(clippy::result_large_err)]
 
 use clap::Parser;
-use forthic::crystallize::CrystallizeStore;
 use forthic::module::{InterpreterContext, ModuleWord};
 use forthic::modules::host::{
     fs_module, git_module, github_module, llm_module, FsHostConfig, GitHostConfig,
@@ -20,6 +20,7 @@ use forthic::policy::{
 };
 use forthic::sandbox::{enforce_capabilities, SandboxStatus};
 use forthic::verify::{verify, Policy, VerifyViolation};
+use forthic::word_store::WordStore;
 use forthic::{ForthicError, Interpreter, Module};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -400,10 +401,14 @@ fn run_agent_loop(
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-            messages.push(serde_json::json!({ "role": "user", "content": format!("TOOL_RESULT:\n{log}") }));
+            messages.push(
+                serde_json::json!({ "role": "user", "content": format!("TOOL_RESULT:\n{log}") }),
+            );
         } else if reply.starts_with("TOOL:read_issues") {
             let issues = fs::read_to_string(fixture).unwrap_or_default();
-            messages.push(serde_json::json!({ "role": "user", "content": format!("TOOL_RESULT:\n{issues}") }));
+            messages.push(
+                serde_json::json!({ "role": "user", "content": format!("TOOL_RESULT:\n{issues}") }),
+            );
         } else if let Some(content) = reply.strip_prefix("WRITE:") {
             if let Some(parent) = out_file.parent() {
                 let _ = fs::create_dir_all(parent);
@@ -461,7 +466,10 @@ fn stats_from_samples(samples: &[f64], passed: usize) -> TimingStats {
 fn build_interpreter(repo: &Path, fixture: &Path) -> Interpreter {
     let mut interp = Interpreter::standard("UTC");
     let _ = interp.register_host_module(git_module(GitHostConfig::new(repo)), "git");
-    let _ = interp.register_host_module(github_module(GithubHostConfig::from_fixture(fixture)), "github");
+    let _ = interp.register_host_module(
+        github_module(GithubHostConfig::from_fixture(fixture)),
+        "github",
+    );
     let _ = interp.register_host_module(fs_module(FsHostConfig::new(repo)), "fs");
     let _ = interp.register_host_module(llm_module(LlmHostConfig::mock()), "llm");
     interp
@@ -642,7 +650,10 @@ fn render_markdown(report: &BenchmarkReport) -> String {
     ));
     if let Some(pod) = &report.v1.python_podman {
         let speedup = if report.v1.forthix_crystallized.mean_ms > 0.0 {
-            format!(" ({:.1}x slower than `forthix`)", pod.mean_ms / report.v1.forthix_crystallized.mean_ms)
+            format!(
+                " ({:.1}x slower than `forthix`)",
+                pod.mean_ms / report.v1.forthix_crystallized.mean_ms
+            )
         } else {
             String::new()
         };
@@ -678,7 +689,10 @@ fn render_markdown(report: &BenchmarkReport) -> String {
     ));
     if let Some(pod) = &report.v3.python_podman {
         let speedup = if report.v3.forthix.mean_ms > 0.0 {
-            format!(" ({:.1}x slower than `forthix`)", pod.mean_ms / report.v3.forthix.mean_ms)
+            format!(
+                " ({:.1}x slower than `forthix`)",
+                pod.mean_ms / report.v3.forthix.mean_ms
+            )
         } else {
             String::new()
         };
@@ -787,8 +801,8 @@ fn main() -> ExitCode {
         }
     }
 
-    // Save V1 pipeline into SQLite CrystallizeStore
-    let store = CrystallizeStore::open(&db_path).expect("open crystallize db");
+    // Save V1 pipeline into SQLite WordStore
+    let store = WordStore::open(&db_path).expect("open word store db");
     let v1_vocabs: BTreeSet<String> = ["git", "github", "fs", "llm"]
         .into_iter()
         .map(ToString::to_string)
@@ -1048,7 +1062,8 @@ fn main() -> ExitCode {
     let json_path = args.out_dir.join("v1-v4-metrics.json");
     let md = render_markdown(&report);
     fs::write(&md_path, &md).expect("write markdown report");
-    fs::write(&json_path, serde_json::to_string_pretty(&report).unwrap()).expect("write json metrics");
+    fs::write(&json_path, serde_json::to_string_pretty(&report).unwrap())
+        .expect("write json metrics");
 
     println!("{md}");
     println!("Wrote {} and {}", md_path.display(), json_path.display());

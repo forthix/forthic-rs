@@ -16,11 +16,7 @@ fn forthix_bin() -> &'static str {
     env!("CARGO_BIN_EXE_forthix")
 }
 
-fn send_rpc(
-    stdin: &mut ChildStdin,
-    stdout: &mut BufReader<ChildStdout>,
-    req: Value,
-) -> Value {
+fn send_rpc(stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>, req: Value) -> Value {
     writeln!(stdin, "{req}").unwrap();
     stdin.flush().unwrap();
     let mut line = String::new();
@@ -151,7 +147,15 @@ fn test_forthix_mcp_stdio_end_to_end() {
     );
     let tools = list_resp["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["forthix_vocab", "forthix_verify", "forthix_run"]);
+    assert_eq!(
+        names,
+        vec![
+            "forthix_status",
+            "forthix_vocab",
+            "forthix_verify",
+            "forthix_run"
+        ]
+    );
 
     // 3. tools/call -> forthix_vocab
     let vocab_resp = send_rpc(
@@ -272,9 +276,12 @@ fn test_forthix_mcp_stdio_end_to_end() {
         }),
     );
     assert_eq!(replay_resp["result"]["isError"], false);
-    let replay_payload: Value =
-        serde_json::from_str(replay_resp["result"]["content"][0]["text"].as_str().unwrap())
-            .unwrap();
+    let replay_payload: Value = serde_json::from_str(
+        replay_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(replay_payload["ok"], true);
     assert_eq!(replay_payload["saved_hit"], true);
     assert_eq!(replay_payload["plumbing_tokens"], 0);
@@ -353,7 +360,15 @@ fn test_mcp_demo_policy_drop_in_full_session() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["forthix_vocab", "forthix_verify", "forthix_run"]);
+    assert_eq!(
+        names,
+        vec![
+            "forthix_status",
+            "forthix_vocab",
+            "forthix_verify",
+            "forthix_run"
+        ]
+    );
 
     // 3. forthix_vocab includes 6-line idioms header + 8 operation groups
     let vocab = send_rpc(
@@ -393,7 +408,10 @@ fn test_mcp_demo_policy_drop_in_full_session() {
     let ver_payload: Value =
         serde_json::from_str(ver["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(ver_payload["ok"], true);
-    assert!(ver_payload["summary"].as_str().unwrap().starts_with("VERIFIED:"));
+    assert!(ver_payload["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("VERIFIED:"));
 
     // 5. forthix_run (cold -> Per-Run Receipt + Landlock + crystallizes to SQLite)
     let run1 = send_rpc(
@@ -741,6 +759,103 @@ fn test_mcp_save_name_preloads_in_vocab_and_composes_under_landlock() {
 
     drop(stdin);
     let status = child.wait().expect("wait for save-compose mcp");
+    assert!(status.success());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_mcp_status_tool_and_dry_run_landlock() {
+    let (root, repo, policy_path, fixture, db_path) = setup_mcp_workspace();
+
+    let mut child = Command::new(forthix_bin())
+        .args([
+            "mcp",
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--repo",
+            repo.to_str().unwrap(),
+            "--fixture",
+            fixture.to_str().unwrap(),
+            "--store",
+            db_path.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn forthix mcp for status test");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let _ = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "status-test", "version": "1.0" } }
+        }),
+    );
+
+    // 1. Call forthix_status before saving any words
+    let status_resp = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "forthix_status", "arguments": {} }
+        }),
+    );
+    assert_eq!(status_resp["result"]["isError"], false);
+    let st: Value = serde_json::from_str(
+        status_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(st["ok"], true);
+    assert_eq!(st["repo"], repo.to_string_lossy().as_ref());
+    assert_eq!(st["policy_path"], policy_path.to_string_lossy().as_ref());
+    assert_eq!(st["store_path"], db_path.to_string_lossy().as_ref());
+    assert_eq!(st["saved_word_count"], 0);
+    #[cfg(all(target_os = "linux", feature = "sandbox"))]
+    assert_eq!(st["sandbox_available"], true);
+    let mods = st["allowed_modules"].as_array().unwrap();
+    assert!(mods.iter().any(|m| m == "fs"));
+    assert!(mods.iter().any(|m| m == "git"));
+
+    // 2. Call forthix_run with dry_run: true -> still enforces Landlock on Linux!
+    let dry_resp = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "forthix_run",
+                "arguments": {
+                    "code": "# requires: fs\n\"preview\" \"reports/dry.md\" fs.WRITE",
+                    "dry_run": true
+                }
+            }
+        }),
+    );
+    assert_eq!(dry_resp["result"]["isError"], false);
+    let dry_payload: Value =
+        serde_json::from_str(dry_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(dry_payload["ok"], true);
+    assert!(!repo.join("reports/dry.md").exists());
+    #[cfg(all(target_os = "linux", feature = "sandbox"))]
+    assert_eq!(dry_payload["sandbox"], "FullyEnforced");
+
+    drop(stdin);
+    let status = child.wait().expect("wait for status mcp");
     assert!(status.success());
 
     let _ = fs::remove_dir_all(&root);

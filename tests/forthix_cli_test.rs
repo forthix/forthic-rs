@@ -132,10 +132,16 @@ fn test_forthix_verify_pass_and_disallowed_module_fail() {
         .output()
         .expect("run forthix verify bad");
 
-    assert!(!bad_out.status.success(), "disallowed module must exit non-zero");
+    assert!(
+        !bad_out.status.success(),
+        "disallowed module must exit non-zero"
+    );
     let bad_json: serde_json::Value = serde_json::from_slice(&bad_out.stdout).unwrap();
     assert_eq!(bad_json["ok"], false);
-    assert!(bad_json["summary"].as_str().unwrap().starts_with("BLOCKED:"));
+    assert!(bad_json["summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("BLOCKED:"));
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -204,7 +210,10 @@ fn test_forthix_plan_and_run_with_crystallize() {
     assert_eq!(run_json["llm_calls"], 1);
     assert_eq!(run_json["plumbing_tokens"], 0);
     assert!(run_json["saved_id"].as_i64().is_some());
-    assert!(out_file.exists(), "forthix run must create reports/release-brief.md");
+    assert!(
+        out_file.exists(),
+        "forthix run must create reports/release-brief.md"
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -224,7 +233,10 @@ fn test_forthix_demo_runs_offline_v1_through_v4() {
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["ok"], true);
-    assert!(json["v1_summary"].as_str().unwrap().starts_with("VERIFIED:"));
+    assert!(json["v1_summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("VERIFIED:"));
     assert_eq!(json["v1_saved_hits"], 2);
     assert!(json["v2_blocked_summary"]
         .as_str()
@@ -232,7 +244,10 @@ fn test_forthix_demo_runs_offline_v1_through_v4() {
         .starts_with("BLOCKED:"));
     #[cfg(target_os = "linux")]
     assert_eq!(json["v2_kernel_eacces_verified"], true);
-    assert!(json["v3_summary"].as_str().unwrap().starts_with("VERIFIED:"));
+    assert!(json["v3_summary"]
+        .as_str()
+        .unwrap()
+        .starts_with("VERIFIED:"));
     assert!(json["v3_high_priority_json"]
         .as_str()
         .unwrap()
@@ -265,7 +280,9 @@ fn test_telemetry_default_off_and_opt_in_jsonl() {
         .expect("run forthix verify with telemetry default off");
     assert!(out_off.status.success());
     assert!(
-        !fake_home.join(".local/state/forthix/telemetry.jsonl").exists(),
+        !fake_home
+            .join(".local/state/forthix/telemetry.jsonl")
+            .exists(),
         "telemetry must be default OFF"
     );
 
@@ -399,8 +416,14 @@ fn test_forthix_init_vocab_and_zero_flag_inline_run() {
     assert!(stdout_str.contains("name") && stdout_str.contains("mtime"));
     assert!(stdout_str.contains("notes.md"));
     assert!(stderr_str.contains("✓ VERIFIED"));
-    assert!(!stdout_str.contains("\x1b["), "piped stdout must not contain ANSI escapes");
-    assert!(!stderr_str.contains("\x1b["), "piped stderr must not contain ANSI escapes");
+    assert!(
+        !stdout_str.contains("\x1b["),
+        "piped stdout must not contain ANSI escapes"
+    );
+    assert!(
+        !stderr_str.contains("\x1b["),
+        "piped stderr must not contain ANSI escapes"
+    );
 
     // 4b. `-v` prints the full boxed Per-Run Receipt on stderr
     let verbose_out = Command::new(forthix_bin())
@@ -420,8 +443,14 @@ fn test_forthix_init_vocab_and_zero_flag_inline_run() {
     let demo_str = String::from_utf8_lossy(&demo_human.stdout);
     assert!(demo_str.contains("Offline Proof"));
     assert!(demo_str.contains("Lethal Trifecta Exfiltration Attack"));
-    assert!(!demo_str.contains("/tmp/"), "demo output must not leak raw /tmp/ paths");
-    assert!(!demo_str.contains("\x1b["), "piped demo output must not contain ANSI escapes");
+    assert!(
+        !demo_str.contains("/tmp/"),
+        "demo output must not leak raw /tmp/ paths"
+    );
+    assert!(
+        !demo_str.contains("\x1b["),
+        "piped demo output must not contain ANSI escapes"
+    );
 
     // 5. `-q` suppresses receipt on stderr while keeping stdout table
     let quiet_out = Command::new(forthix_bin())
@@ -442,7 +471,9 @@ fn test_forthix_init_vocab_and_zero_flag_inline_run() {
     assert!(json_out.status.success());
     let run_json: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
     assert_eq!(run_json["ok"], true);
-    let arr = run_json["result"].as_array().expect("result must be JSON array");
+    let arr = run_json["result"]
+        .as_array()
+        .expect("result must be JSON array");
     assert!(arr.iter().any(|r| r["name"] == "notes.md"));
 
     // 7. `-e` inline pure Forthic works even with default-deny policy (no policy.toml)
@@ -540,8 +571,14 @@ NONEMPTY-RECENT
     assert!(out2.status.success());
     let stderr2 = String::from_utf8_lossy(&out2.stderr);
     let stdout2 = String::from_utf8_lossy(&out2.stdout);
-    assert!(stderr2.contains("BLOCKED"), "expected BLOCKED on stderr, got: {stderr2}");
-    assert!(stdout2.contains("[0] Int  5"), "stack should remain untouched: {stdout2}");
+    assert!(
+        stderr2.contains("BLOCKED"),
+        "expected BLOCKED on stderr, got: {stderr2}"
+    );
+    assert!(
+        stdout2.contains("[0] Int  5"),
+        "stack should remain untouched: {stdout2}"
+    );
 
     // 3. Transactional nestable `/try`, `/0`, `/redo`, `/commit`, and `/discard`
     let ergonomics_script = "\
@@ -660,7 +697,10 @@ fn test_forthix_cli_save_flag_preloads_in_vocab_and_composes() {
     // 3. `forthix verify` and `forthix run` automatically preload and compose RELEASE-AUDIT
     let ver_out = Command::new(forthix_bin())
         .current_dir(&repo)
-        .args(["verify", "RELEASE-AUDIT ( .priority GET \"P0\" == ) FILTER COUNT"])
+        .args([
+            "verify",
+            "RELEASE-AUDIT ( .priority GET \"P0\" == ) FILTER COUNT",
+        ])
         .output()
         .expect("verify composed saved word");
     assert!(
@@ -684,6 +724,56 @@ fn test_forthix_cli_save_flag_preloads_in_vocab_and_composes() {
         String::from_utf8_lossy(&run_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "2");
+
+    // 4. Save word B that calls word A (RELEASE-AUDIT), bump B's hit count higher than A,
+    //    then reload from a fresh interpreter and execute B cleanly.
+    let save_b = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args([
+            "run",
+            "--save",
+            "P0-COUNT",
+            "--intent",
+            "Count P0 blockers from RELEASE-AUDIT",
+            "RELEASE-AUDIT ( .priority GET \"P0\" == ) FILTER COUNT",
+        ])
+        .output()
+        .expect("save composed word P0-COUNT");
+    assert!(
+        save_b.status.success(),
+        "saving P0-COUNT failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&save_b.stdout),
+        String::from_utf8_lossy(&save_b.stderr)
+    );
+
+    // Save P0-COUNT a second time to bump its hits above RELEASE-AUDIT (proving hits DESC doesn't break preload order)
+    let save_b2 = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args([
+            "run",
+            "--save",
+            "P0-COUNT",
+            "--intent",
+            "Count P0 blockers from RELEASE-AUDIT",
+            "RELEASE-AUDIT ( .priority GET \"P0\" == ) FILTER COUNT",
+        ])
+        .output()
+        .expect("bump P0-COUNT hits");
+    assert!(save_b2.status.success());
+
+    // Fresh CLI invocation executes P0-COUNT directly
+    let run_b = Command::new(forthix_bin())
+        .current_dir(&repo)
+        .args(["run", "-q", "P0-COUNT"])
+        .output()
+        .expect("run P0-COUNT from fresh process");
+    assert!(
+        run_b.status.success(),
+        "run P0-COUNT failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_b.stdout),
+        String::from_utf8_lossy(&run_b.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_b.stdout).trim(), "2");
 
     let _ = fs::remove_dir_all(&root);
 }

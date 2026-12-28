@@ -9,10 +9,6 @@
 // until then the size is an accepted trade-off.
 #![allow(clippy::result_large_err)]
 
-#[cfg(feature = "crystallize")]
-pub mod crystallize;
-#[cfg(feature = "cli")]
-pub mod repl;
 pub mod errors;
 pub mod interpreter;
 #[cfg(feature = "jsonrpc")]
@@ -21,6 +17,8 @@ pub mod literals;
 pub mod module;
 pub mod modules;
 pub mod policy;
+#[cfg(feature = "cli")]
+pub mod repl;
 pub mod sandbox;
 pub mod telemetry;
 pub mod tokenizer;
@@ -28,10 +26,10 @@ pub mod utils;
 pub mod verify;
 pub mod vocab;
 pub mod word_options;
+#[cfg(feature = "word-store")]
+pub mod word_store;
 
 // Re-export commonly used types
-#[cfg(feature = "crystallize")]
-pub use crystallize::{CrystallizeError, CrystallizeStore, CrystallizedEntry};
 pub use errors::{CodeLocation, ForthicError};
 pub use interpreter::{parse_requires, CompiledProgram, Interpreter, Stack};
 pub use literals::{CompiledBlock, ForthicValue};
@@ -46,14 +44,14 @@ pub use tokenizer::{Token, TokenType, Tokenizer};
 pub use verify::{verify, Policy, VerifyReport, VerifyViolation};
 pub use vocab::{format_llm_vocab, format_trait_badges, format_word_line, CORE_WORD_GROUPS};
 pub use word_options::WordOptions;
+#[cfg(feature = "word-store")]
+pub use word_store::{SavedWordEntry, WordStore, WordStoreError};
 
 // Re-export modules
 pub use modules::standard::*;
 
 /// Prelude module for convenient imports
 pub mod prelude {
-    #[cfg(feature = "crystallize")]
-    pub use crate::crystallize::{CrystallizeError, CrystallizeStore, CrystallizedEntry};
     pub use crate::errors::{CodeLocation, ForthicError};
     pub use crate::interpreter::{parse_requires, CompiledProgram, Interpreter, Stack};
     pub use crate::literals::{CompiledBlock, ForthicValue, LiteralHandler};
@@ -68,4 +66,6 @@ pub mod prelude {
     pub use crate::utils;
     pub use crate::verify::{verify, Policy, VerifyReport, VerifyViolation};
     pub use crate::word_options::WordOptions;
+    #[cfg(feature = "word-store")]
+    pub use crate::word_store::{SavedWordEntry, WordStore, WordStoreError};
 }

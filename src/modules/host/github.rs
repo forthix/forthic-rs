@@ -128,10 +128,11 @@ impl Word for GithubIssuesWord {
                 location: None,
                 cause: None,
             })?;
+        validate_github_repo(repo)?;
 
         let raw_json: JsonValue = if let Some(fixture_path) = self.config.effective_fixture_path() {
-            let text = fs::read_to_string(&fixture_path).map_err(|e| {
-                ForthicError::InvalidOperation {
+            let text =
+                fs::read_to_string(&fixture_path).map_err(|e| ForthicError::InvalidOperation {
                     forthic: String::new(),
                     message: format!(
                         "github.ISSUES failed reading fixture '{}': {e}",
@@ -139,8 +140,7 @@ impl Word for GithubIssuesWord {
                     ),
                     location: None,
                     cause: None,
-                }
-            })?;
+                })?;
             let parsed: JsonValue =
                 serde_json::from_str(&text).map_err(|e| ForthicError::InvalidOperation {
                     forthic: String::new(),
@@ -181,12 +181,13 @@ impl Word for GithubIssuesWord {
                 cause: None,
             })?;
             let parsed: JsonValue =
-                resp.into_json().map_err(|e| ForthicError::InvalidOperation {
-                    forthic: String::new(),
-                    message: format!("github.ISSUES failed parsing JSON from {url}: {e}"),
-                    location: None,
-                    cause: None,
-                })?;
+                resp.into_json()
+                    .map_err(|e| ForthicError::InvalidOperation {
+                        forthic: String::new(),
+                        message: format!("github.ISSUES failed parsing JSON from {url}: {e}"),
+                        location: None,
+                        cause: None,
+                    })?;
             ctx.record_trace_detail(format!("GET {url}"));
             parsed
         };
@@ -197,16 +198,46 @@ impl Word for GithubIssuesWord {
     }
 }
 
+fn validate_github_repo(repo: &str) -> Result<(), ForthicError> {
+    let valid_segment = |seg: &str| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && !seg.contains("..")
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    let mut parts = repo.split('/');
+    let ok = match (parts.next(), parts.next(), parts.next()) {
+        (Some(owner), Some(name), None) => valid_segment(owner) && valid_segment(name),
+        _ => false,
+    };
+    if !ok {
+        return Err(ForthicError::InvalidOperation {
+            forthic: String::new(),
+            message: format!(
+                "github.ISSUES invalid repo '{repo}': expected strict 'owner/name' format ([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)"
+            ),
+            location: None,
+            cause: None,
+        });
+    }
+    Ok(())
+}
+
 fn normalize_github_issues(
     json: &JsonValue,
     requested_state: &str,
 ) -> Result<Vec<ForthicValue>, ForthicError> {
-    let arr = json.as_array().ok_or_else(|| ForthicError::InvalidOperation {
-        forthic: String::new(),
-        message: "github.ISSUES expected a JSON array of issues".to_string(),
-        location: None,
-        cause: None,
-    })?;
+    let arr = json
+        .as_array()
+        .ok_or_else(|| ForthicError::InvalidOperation {
+            forthic: String::new(),
+            message: "github.ISSUES expected a JSON array of issues".to_string(),
+            location: None,
+            cause: None,
+        })?;
 
     let mut out = Vec::new();
     for item in arr {
@@ -284,4 +315,33 @@ fn normalize_github_issues(
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_github_repo_accepts_valid_and_rejects_injection() {
+        assert!(validate_github_repo("forthic/forthic-rs").is_ok());
+        assert!(validate_github_repo("org_1/repo.v2-beta").is_ok());
+
+        for bad in [
+            "",
+            "no-slash",
+            "a/b/c",
+            "../etc/passwd",
+            "owner/..name",
+            "owner/repo?per_page=100",
+            "owner/repo#frag",
+            "owner/repo name",
+            "./repo",
+            "owner/.",
+        ] {
+            assert!(
+                validate_github_repo(bad).is_err(),
+                "expected repo '{bad}' to be rejected"
+            );
+        }
+    }
 }

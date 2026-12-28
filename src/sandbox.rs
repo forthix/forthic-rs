@@ -97,8 +97,12 @@ pub fn enforce_capabilities(caps: &CapabilitySet) -> Result<SandboxStatus, Sandb
                 let fd = PathFd::new(&dir_target).map_err(|e| {
                     SandboxError::Ruleset(format!("FsWrite '{}': {e}", dir_target.display()))
                 })?;
+                // Mask out file/dir removal so FsWrite never grants kernel deletion;
+                // only explicit Capability::FsDelete grants RemoveFile | RemoveDir.
+                let write_access =
+                    AccessFs::from_write(abi) & !(AccessFs::RemoveFile | AccessFs::RemoveDir);
                 ruleset = ruleset
-                    .add_rule(PathBeneath::new(fd, AccessFs::from_write(abi)))
+                    .add_rule(PathBeneath::new(fd, write_access))
                     .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
             }
             Capability::FsDelete(raw_path) => {
@@ -107,8 +111,7 @@ pub fn enforce_capabilities(caps: &CapabilitySet) -> Result<SandboxStatus, Sandb
                     let fd = PathFd::new(&dir_target).map_err(|e| {
                         SandboxError::Ruleset(format!("FsDelete '{}': {e}", dir_target.display()))
                     })?;
-                    let del_access =
-                        AccessFs::RemoveFile | AccessFs::RemoveDir | AccessFs::ReadDir;
+                    let del_access = AccessFs::RemoveFile | AccessFs::RemoveDir | AccessFs::ReadDir;
                     ruleset = ruleset
                         .add_rule(PathBeneath::new(fd, del_access))
                         .map_err(|e| SandboxError::Ruleset(e.to_string()))?;
@@ -185,10 +188,7 @@ pub fn enforce_capabilities(caps: &CapabilitySet) -> Result<SandboxStatus, Sandb
             }
             // Other non-filesystem capabilities are governed by static verification
             // and runtime hooks.
-            Capability::LlmAsk
-            | Capability::Stdout
-            | Capability::Meta
-            | Capability::Custom(_) => {}
+            Capability::LlmAsk | Capability::Stdout | Capability::Meta | Capability::Custom(_) => {}
         }
     }
 

@@ -1,4 +1,4 @@
-//! Integration tests for Milestone 2.3 — Local SQLite FTS5 Crystallization Store (`src/crystallize.rs`).
+//! Integration tests for Local SQLite FTS5 Word Store (`src/word_store.rs`).
 //!
 //! Proves:
 //! 1. Saving and retrieving the Hero Workflow pipeline via natural-language intent query (0 LLM tokens on repeat).
@@ -6,8 +6,8 @@
 //!    are NEVER returned when the caller only allows `git, fs`.
 //! 3. Hit-count tracking (`save` upsert + `record_hit`) and deterministic `verified_caps` round-trip.
 
-use forthic::crystallize::{CrystallizeError, CrystallizeStore};
 use forthic::policy::{Capability, CapabilitySet};
+use forthic::word_store::{WordStore, WordStoreError};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ fn hero_caps() -> CapabilitySet {
 
 #[test]
 fn test_save_and_lookup_hero_workflow_by_intent() {
-    let store = CrystallizeStore::open_in_memory().unwrap();
+    let store = WordStore::open_in_memory().unwrap();
 
     let id = store
         .save(
@@ -66,7 +66,7 @@ fn test_save_and_lookup_hero_workflow_by_intent() {
 
 #[test]
 fn test_hard_vocabulary_prefiltering_blocks_forbidden_pipelines() {
-    let store = CrystallizeStore::open_in_memory().unwrap();
+    let store = WordStore::open_in_memory().unwrap();
 
     // Pipeline A requires git, github, fs, llm (includes network-facing `github`)
     store
@@ -79,7 +79,8 @@ fn test_hard_vocabulary_prefiltering_blocks_forbidden_pipelines() {
         .unwrap();
 
     // Pipeline B only requires local offline `git` + `fs`
-    let local_pipeline = "# requires: git, fs\n14 DAYS AGO git.LOG TO-JSON \"reports/commits.json\" fs.WRITE";
+    let local_pipeline =
+        "# requires: git, fs\n14 DAYS AGO git.LOG TO-JSON \"reports/commits.json\" fs.WRITE";
     let local_caps: CapabilitySet = [
         Capability::FsRead(PathBuf::from(".")),
         Capability::FsWrite(PathBuf::from("reports/commits.json")),
@@ -126,7 +127,7 @@ fn test_hit_tracking_upsert_and_deterministic_caps_persistence() {
         .unwrap()
         .as_nanos();
     let db_path = std::env::temp_dir().join(format!(
-        "forthic-crystallize-{}-{nonce}.sqlite",
+        "forthic-word-store-{}-{nonce}.sqlite",
         std::process::id()
     ));
 
@@ -147,7 +148,7 @@ fn test_hit_tracking_upsert_and_deterministic_caps_persistence() {
     );
 
     let id = {
-        let store = CrystallizeStore::open(&db_path).unwrap();
+        let store = WordStore::open(&db_path).unwrap();
         let id1 = store
             .save(
                 "Release briefing",
@@ -172,13 +173,13 @@ fn test_hit_tracking_upsert_and_deterministic_caps_persistence() {
 
         // Recording a hit for a nonexistent id returns NotFound
         let err = store.record_hit(999_999).unwrap_err();
-        assert!(matches!(err, CrystallizeError::NotFound(999_999)));
+        assert!(matches!(err, WordStoreError::NotFound(999_999)));
         id1
     };
 
     // Re-open from disk and verify full persistence
     {
-        let reopened = CrystallizeStore::open(&db_path).unwrap();
+        let reopened = WordStore::open(&db_path).unwrap();
         let entry = reopened.get(id).unwrap().expect("entry must persist");
         assert_eq!(entry.hits, 3);
         assert_eq!(entry.verified_caps, caps_a);

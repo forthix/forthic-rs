@@ -97,9 +97,7 @@ impl FsHostConfig {
     /// Resolve a user-supplied path against `self.root` (unless already absolute or `~`-prefixed).
     fn resolve(&self, raw: &str) -> PathBuf {
         let p = Path::new(raw);
-        if p.is_absolute() || raw.starts_with('~') {
-            p.to_path_buf()
-        } else if self.root == Path::new(".") {
+        if p.is_absolute() || raw.starts_with('~') || self.root == Path::new(".") {
             p.to_path_buf()
         } else if raw == "." || raw.is_empty() {
             self.root.clone()
@@ -151,67 +149,163 @@ impl FsHostConfig {
         }
     }
 
+    fn is_canonical_allowed(canonical_target: &Path, allowlist: &[PathBuf]) -> bool {
+        allowlist.iter().any(|allow| {
+            if allow == Path::new("*") {
+                return true;
+            }
+            let canonical_allow = canonicalize_for_check(allow);
+            path_matches_prefix(canonical_target, &canonical_allow)
+        })
+    }
+
+    fn is_read_path_allowed(&self, path: &Path) -> bool {
+        let canonical = canonicalize_for_check(path);
+        Self::is_canonical_allowed(&canonical, &self.read_paths)
+    }
+
     fn check_read_allowed(&self, word: &str, raw: &str) -> Result<PathBuf, ForthicError> {
         let resolved = self.resolve(raw);
-        let allowed = self
-            .read_paths
-            .iter()
-            .any(|allow| path_matches_prefix(&resolved, allow));
-        if !allowed {
+        let canonical = canonicalize_for_check(&resolved);
+        if !Self::is_canonical_allowed(&canonical, &self.read_paths) {
             return Err(ForthicError::PolicyDenied {
                 forthic: String::new(),
                 word: word.to_string(),
                 reason: format!(
-                    "Path '{}' is outside the configured fs read allowlist",
-                    resolved.display()
+                    "Path '{}' (resolved to '{}') is outside the configured fs read allowlist",
+                    resolved.display(),
+                    canonical.display()
                 ),
                 location: None,
                 cause: None,
             });
         }
-        Ok(resolved)
+        Ok(canonical)
     }
 
     fn check_write_allowed(&self, word: &str, raw: &str) -> Result<PathBuf, ForthicError> {
         let resolved = self.resolve(raw);
-        let allowed = self
-            .write_paths
-            .iter()
-            .any(|allow| path_matches_prefix(&resolved, allow));
-        if !allowed {
+        let canonical = canonicalize_for_check(&resolved);
+        if !Self::is_canonical_allowed(&canonical, &self.write_paths) {
             return Err(ForthicError::PolicyDenied {
                 forthic: String::new(),
                 word: word.to_string(),
                 reason: format!(
-                    "Path '{}' is outside the configured fs write allowlist",
-                    resolved.display()
+                    "Path '{}' (resolved to '{}') is outside the configured fs write allowlist",
+                    resolved.display(),
+                    canonical.display()
                 ),
                 location: None,
                 cause: None,
             });
         }
-        Ok(resolved)
+        Ok(canonical)
     }
 
     fn check_delete_allowed(&self, raw: &str) -> Result<PathBuf, ForthicError> {
         let resolved = self.resolve(raw);
-        let allowed = self
-            .delete_paths
-            .iter()
-            .any(|allow| path_matches_prefix(&resolved, allow));
-        if !allowed {
+        let canonical = canonicalize_for_check(&resolved);
+        if !Self::is_canonical_allowed(&canonical, &self.delete_paths) {
             return Err(ForthicError::PolicyDenied {
                 forthic: String::new(),
                 word: "fs.RM".to_string(),
                 reason: format!(
-                    "Path '{}' is outside the configured fs_delete allowlist (fs_write never grants deletion)",
-                    resolved.display()
+                    "Path '{}' (resolved to '{}') is outside the configured fs_delete allowlist (fs_write never grants deletion)",
+                    resolved.display(),
+                    canonical.display()
                 ),
                 location: None,
                 cause: None,
             });
         }
-        Ok(resolved)
+        Ok(canonical)
+    }
+}
+
+/// Canonicalize `path` for allowlist prefix checking:
+/// - If `path` exists, returns `fs::canonicalize(path)`.
+/// - If `path` is a dangling symlink, resolves its target via `fs::read_link`
+///   and canonicalizes that target's nearest existing ancestor.
+/// - For new paths (e.g. `fs.WRITE` creating a new file or subdir), canonicalizes
+///   the nearest existing ancestor and cleanly joins the remaining normalized suffix.
+fn canonicalize_for_check(path: &Path) -> PathBuf {
+    canonicalize_for_check_inner(path, 0)
+}
+
+fn canonicalize_for_check_inner(path: &Path, depth: u8) -> PathBuf {
+    use std::path::Component;
+
+    if path == Path::new("*") || depth > 16 {
+        return path.to_path_buf();
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    // Handle dangling symlinks whose final component is a symlink to a non-existent target.
+    if let Ok(link_target) = fs::read_link(path) {
+        let joined = if link_target.is_absolute() {
+            link_target
+        } else {
+            let parent = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            parent.join(link_target)
+        };
+        return canonicalize_for_check_inner(&joined, depth + 1);
+    }
+
+    // Walk up ancestors until we find one that exists and can be canonicalized.
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    loop {
+        let probe = if cur.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            cur
+        };
+        if let Ok(mut base) = fs::canonicalize(probe) {
+            for part in suffix.into_iter().rev() {
+                let p = Path::new(&part);
+                for comp in p.components() {
+                    match comp {
+                        Component::CurDir => {}
+                        Component::ParentDir => {
+                            base.pop();
+                        }
+                        Component::Normal(s) => base.push(s),
+                        Component::RootDir | Component::Prefix(_) => {}
+                    }
+                }
+            }
+            return base;
+        }
+        match (cur.file_name(), cur.parent()) {
+            (Some(name), Some(parent)) => {
+                suffix.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => {
+                // Fall back to lexical normalization against CWD if relative.
+                let mut base = if path.is_relative() {
+                    std::env::current_dir().unwrap_or_default()
+                } else {
+                    PathBuf::new()
+                };
+                for comp in path.components() {
+                    match comp {
+                        Component::CurDir => {}
+                        Component::ParentDir => {
+                            base.pop();
+                        }
+                        Component::Normal(s) => base.push(s),
+                        Component::RootDir => base.push(std::path::MAIN_SEPARATOR_STR),
+                        Component::Prefix(pre) => base.push(pre.as_os_str()),
+                    }
+                }
+                return base;
+            }
+        }
     }
 }
 
@@ -305,7 +399,10 @@ impl LsEntry {
         rec.insert("name".to_string(), ForthicValue::String(self.name.clone()));
         rec.insert("path".to_string(), ForthicValue::String(self.path.clone()));
         rec.insert("size".to_string(), ForthicValue::Int(self.size));
-        rec.insert("mtime".to_string(), ForthicValue::String(self.mtime.clone()));
+        rec.insert(
+            "mtime".to_string(),
+            ForthicValue::String(self.mtime.clone()),
+        );
         rec.insert("is_dir".to_string(), ForthicValue::Bool(self.is_dir));
         ForthicValue::Record(rec)
     }
@@ -322,7 +419,8 @@ struct LsParams {
 }
 
 fn collect_ls_entries(
-    root: &Path,
+    config: &FsHostConfig,
+    canonical_root: &Path,
     dir: &Path,
     glob: &str,
     recursive: bool,
@@ -348,13 +446,26 @@ fn collect_ls_entries(
         if recursive && name == ".git" {
             continue;
         }
-        let meta = match entry.metadata() {
+        let sym_meta = match fs::symlink_metadata(&p) {
             Ok(m) => m,
             Err(_) => continue,
         };
+        let meta = if sym_meta.file_type().is_symlink() {
+            // Skip any symlink whose canonical target escapes the allowlisted read roots.
+            if !config.is_read_path_allowed(&p) {
+                continue;
+            }
+            match fs::metadata(&p) {
+                Ok(m) => m,
+                Err(_) => continue,
+            }
+        } else {
+            sym_meta
+        };
         let is_dir = meta.is_dir();
         let rel_path = p
-            .strip_prefix(root)
+            .strip_prefix(canonical_root)
+            .or_else(|_| p.strip_prefix(&config.root))
             .unwrap_or(&p)
             .to_string_lossy()
             .into_owned();
@@ -381,7 +492,8 @@ fn collect_ls_entries(
         }
 
         if recursive && is_dir {
-            let _ = collect_ls_entries(root, &p, glob, recursive, files_only, out);
+            let _ =
+                collect_ls_entries(config, canonical_root, &p, glob, recursive, files_only, out);
         }
     }
     Ok(())
@@ -394,9 +506,11 @@ fn execute_ls(
     ctx: &mut dyn InterpreterContext,
 ) -> Result<(), ForthicError> {
     let resolved = config.check_read_allowed(word_name, &params.dir)?;
+    let canonical_root = canonicalize_for_check(&config.root);
     let mut entries = Vec::new();
     collect_ls_entries(
-        &config.root,
+        config,
+        &canonical_root,
         &resolved,
         &params.glob,
         params.recursive,
@@ -581,20 +695,23 @@ impl Word for FsReadWord {
     fn execute(&self, ctx: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let opts = pop_optional_options(ctx);
         let path_val = ctx.stack_pop()?;
-        let path_str = path_val.as_string().ok_or_else(|| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: "fs.READ expects a file path string on the stack".to_string(),
-            location: None,
-            cause: None,
-        })?;
+        let path_str = path_val
+            .as_string()
+            .ok_or_else(|| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "fs.READ expects a file path string on the stack".to_string(),
+                location: None,
+                cause: None,
+            })?;
 
         let resolved = self.config.check_read_allowed("fs.READ", path_str)?;
-        let content = fs::read_to_string(&resolved).map_err(|e| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: format!("fs.READ failed for '{}': {e}", resolved.display()),
-            location: None,
-            cause: None,
-        })?;
+        let content =
+            fs::read_to_string(&resolved).map_err(|e| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: format!("fs.READ failed for '{}': {e}", resolved.display()),
+                location: None,
+                cause: None,
+            })?;
 
         let result = if let Some(lines_val) = opts.get("lines") {
             let range = match lines_val {
@@ -616,18 +733,22 @@ impl Word for FsReadWord {
                     cause: None,
                 });
             }
-            let start = range[0].as_int().ok_or_else(|| ForthicError::InvalidOperation {
-                forthic: String::new(),
-                message: "fs.READ `.lines` start must be an integer >= 1".to_string(),
-                location: None,
-                cause: None,
-            })?;
-            let end = range[1].as_int().ok_or_else(|| ForthicError::InvalidOperation {
-                forthic: String::new(),
-                message: "fs.READ `.lines` end must be an integer >= 1".to_string(),
-                location: None,
-                cause: None,
-            })?;
+            let start = range[0]
+                .as_int()
+                .ok_or_else(|| ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: "fs.READ `.lines` start must be an integer >= 1".to_string(),
+                    location: None,
+                    cause: None,
+                })?;
+            let end = range[1]
+                .as_int()
+                .ok_or_else(|| ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: "fs.READ `.lines` end must be an integer >= 1".to_string(),
+                    location: None,
+                    cause: None,
+                })?;
             if start < 1 || end < 1 {
                 return Err(ForthicError::InvalidOperation {
                     forthic: String::new(),
@@ -648,7 +769,11 @@ impl Word for FsReadWord {
             content
         };
 
-        ctx.record_trace_detail(format!("read {} ({} bytes)", resolved.display(), result.len()));
+        ctx.record_trace_detail(format!(
+            "read {} ({} bytes)",
+            resolved.display(),
+            result.len()
+        ));
         ctx.stack_push(ForthicValue::String(result));
         Ok(())
     }
@@ -693,12 +818,14 @@ impl Word for FsGrepWord {
     fn execute(&self, ctx: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let opts = pop_optional_options(ctx);
         let pat_val = ctx.stack_pop()?;
-        let pattern = pat_val.as_string().ok_or_else(|| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: "fs.GREP expects a pattern string on the stack".to_string(),
-            location: None,
-            cause: None,
-        })?;
+        let pattern = pat_val
+            .as_string()
+            .ok_or_else(|| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "fs.GREP expects a pattern string on the stack".to_string(),
+                location: None,
+                cause: None,
+            })?;
 
         let dir = opt_string(&opts, "dir").unwrap_or_else(|| ".".to_string());
         let glob = opt_string(&opts, "glob").unwrap_or_else(|| "*".to_string());
@@ -709,19 +836,30 @@ impl Word for FsGrepWord {
             .unwrap_or(50);
 
         let compiled_re = if use_regex {
-            Some(Regex::new(pattern).map_err(|e| ForthicError::InvalidOperation {
-                forthic: String::new(),
-                message: format!("fs.GREP invalid regex '{pattern}': {e}"),
-                location: None,
-                cause: None,
-            })?)
+            Some(
+                Regex::new(pattern).map_err(|e| ForthicError::InvalidOperation {
+                    forthic: String::new(),
+                    message: format!("fs.GREP invalid regex '{pattern}': {e}"),
+                    location: None,
+                    cause: None,
+                })?,
+            )
         } else {
             None
         };
 
         let resolved = self.config.check_read_allowed("fs.GREP", &dir)?;
+        let canonical_root = canonicalize_for_check(&self.config.root);
         let mut files = Vec::new();
-        collect_ls_entries(&self.config.root, &resolved, &glob, true, true, &mut files)?;
+        collect_ls_entries(
+            &self.config,
+            &canonical_root,
+            &resolved,
+            &glob,
+            true,
+            true,
+            &mut files,
+        )?;
         files.sort_by(|a, b| a.path.cmp(&b.path));
 
         let mut matches: Vec<ForthicValue> = Vec::new();
@@ -826,7 +964,11 @@ impl Word for FsWriteWord {
         let dry_run = ctx.exec_context().map(|c| c.dry_run).unwrap_or(false);
 
         if dry_run {
-            let verb = if append { "planned append" } else { "planned write" };
+            let verb = if append {
+                "planned append"
+            } else {
+                "planned write"
+            };
             ctx.record_trace_detail(format!(
                 "{verb}: {} ({} bytes)",
                 resolved.display(),
@@ -856,18 +998,20 @@ impl Word for FsWriteWord {
                 .open(&resolved)
                 .map_err(|e| ForthicError::InvalidOperation {
                     forthic: String::new(),
-                    message: format!("fs.WRITE append open failed for '{}': {e}", resolved.display()),
+                    message: format!(
+                        "fs.WRITE append open failed for '{}': {e}",
+                        resolved.display()
+                    ),
                     location: None,
                     cause: None,
                 })?;
-            file.write_all(content_str.as_bytes()).map_err(|e| {
-                ForthicError::InvalidOperation {
+            file.write_all(content_str.as_bytes())
+                .map_err(|e| ForthicError::InvalidOperation {
                     forthic: String::new(),
                     message: format!("fs.WRITE append failed for '{}': {e}", resolved.display()),
                     location: None,
                     cause: None,
-                }
-            })?;
+                })?;
             ctx.record_trace_detail(format!(
                 "appended: {} ({} bytes)",
                 resolved.display(),
@@ -932,24 +1076,36 @@ impl Word for FsPatchWord {
         let new_val = ctx.stack_pop()?;
         let old_val = ctx.stack_pop()?;
 
-        let path_str = path_val.as_string().ok_or_else(|| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: "fs.PATCH expects `( old:str new:str path:str -- )`; path must be a string".to_string(),
-            location: None,
-            cause: None,
-        })?;
-        let new_str = new_val.as_string().ok_or_else(|| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: "fs.PATCH expects `( old:str new:str path:str -- )`; new text must be a string".to_string(),
-            location: None,
-            cause: None,
-        })?;
-        let old_str = old_val.as_string().ok_or_else(|| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: "fs.PATCH expects `( old:str new:str path:str -- )`; old text must be a string".to_string(),
-            location: None,
-            cause: None,
-        })?;
+        let path_str = path_val
+            .as_string()
+            .ok_or_else(|| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message:
+                    "fs.PATCH expects `( old:str new:str path:str -- )`; path must be a string"
+                        .to_string(),
+                location: None,
+                cause: None,
+            })?;
+        let new_str = new_val
+            .as_string()
+            .ok_or_else(|| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message:
+                    "fs.PATCH expects `( old:str new:str path:str -- )`; new text must be a string"
+                        .to_string(),
+                location: None,
+                cause: None,
+            })?;
+        let old_str = old_val
+            .as_string()
+            .ok_or_else(|| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message:
+                    "fs.PATCH expects `( old:str new:str path:str -- )`; old text must be a string"
+                        .to_string(),
+                location: None,
+                cause: None,
+            })?;
 
         if old_str.is_empty() {
             return Err(ForthicError::InvalidOperation {
@@ -963,12 +1119,13 @@ impl Word for FsPatchWord {
         let resolved = self.config.check_read_allowed("fs.PATCH", path_str)?;
         self.config.check_write_allowed("fs.PATCH", path_str)?;
 
-        let content = fs::read_to_string(&resolved).map_err(|e| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: format!("fs.PATCH failed reading '{}': {e}", resolved.display()),
-            location: None,
-            cause: None,
-        })?;
+        let content =
+            fs::read_to_string(&resolved).map_err(|e| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: format!("fs.PATCH failed reading '{}': {e}", resolved.display()),
+                location: None,
+                cause: None,
+            })?;
 
         let count = content.matches(old_str).count();
         if count == 0 {
@@ -1061,12 +1218,14 @@ impl Word for FsRmWord {
         let recursive = opts.get_bool("recursive").unwrap_or(false);
 
         let path_val = ctx.stack_pop()?;
-        let path_str = path_val.as_string().ok_or_else(|| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: "fs.RM expects a path string on the stack".to_string(),
-            location: None,
-            cause: None,
-        })?;
+        let path_str = path_val
+            .as_string()
+            .ok_or_else(|| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "fs.RM expects a path string on the stack".to_string(),
+                location: None,
+                cause: None,
+            })?;
 
         let resolved = self.config.check_delete_allowed(path_str)?;
         let dry_run = ctx.exec_context().map(|c| c.dry_run).unwrap_or(false);
@@ -1099,7 +1258,10 @@ impl Word for FsRmWord {
             }
             fs::remove_dir_all(&resolved).map_err(|e| ForthicError::InvalidOperation {
                 forthic: String::new(),
-                message: format!("fs.RM failed removing directory '{}': {e}", resolved.display()),
+                message: format!(
+                    "fs.RM failed removing directory '{}': {e}",
+                    resolved.display()
+                ),
                 location: None,
                 cause: None,
             })?;
@@ -1155,12 +1317,14 @@ impl Word for FsListWord {
 
     fn execute(&self, ctx: &mut dyn InterpreterContext) -> Result<(), ForthicError> {
         let dir_val = ctx.stack_pop()?;
-        let dir_str = dir_val.as_string().ok_or_else(|| ForthicError::InvalidOperation {
-            forthic: String::new(),
-            message: "fs.LIST expects a directory path string on the stack".to_string(),
-            location: None,
-            cause: None,
-        })?;
+        let dir_str = dir_val
+            .as_string()
+            .ok_or_else(|| ForthicError::InvalidOperation {
+                forthic: String::new(),
+                message: "fs.LIST expects a directory path string on the stack".to_string(),
+                location: None,
+                cause: None,
+            })?;
 
         let resolved = self.config.check_read_allowed("fs.LIST", dir_str)?;
         let entries = fs::read_dir(&resolved).map_err(|e| ForthicError::InvalidOperation {
@@ -1170,17 +1334,27 @@ impl Word for FsListWord {
             cause: None,
         })?;
 
+        let canonical_root = canonicalize_for_check(&self.config.root);
         let mut paths: Vec<String> = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|e| ForthicError::InvalidOperation {
                 forthic: String::new(),
-                message: format!("fs.LIST failed reading entry in '{}': {e}", resolved.display()),
+                message: format!(
+                    "fs.LIST failed reading entry in '{}': {e}",
+                    resolved.display()
+                ),
                 location: None,
                 cause: None,
             })?;
             let p = entry.path();
+            if let Ok(sym) = fs::symlink_metadata(&p) {
+                if sym.file_type().is_symlink() && !self.config.is_read_path_allowed(&p) {
+                    continue;
+                }
+            }
             let display = p
-                .strip_prefix(&self.config.root)
+                .strip_prefix(&canonical_root)
+                .or_else(|_| p.strip_prefix(&self.config.root))
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .into_owned();
@@ -1197,5 +1371,104 @@ impl Word for FsListWord {
             paths.into_iter().map(ForthicValue::String).collect(),
         ));
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod symlink_security_tests {
+    use super::*;
+    use crate::Interpreter;
+    use std::os::unix::fs::symlink;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn symlink_escape_blocked_across_read_write_ls_and_rm() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "forthic-fs-symlink-{}-{}",
+            std::process::id(),
+            nonce
+        ));
+        let repo = base.join("repo");
+        let reports = repo.join("reports");
+        let outside = base.join("outside");
+        fs::create_dir_all(&reports).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, "TOP_SECRET").unwrap();
+        let benign = repo.join("ok.txt");
+        fs::write(&benign, "hello").unwrap();
+
+        // Create escaping symlinks inside the allowlisted repo & reports dirs
+        let escape_read = repo.join("escape_read.txt");
+        symlink(&secret, &escape_read).unwrap();
+
+        let escape_write = reports.join("escape_write.txt");
+        symlink(&secret, &escape_write).unwrap();
+
+        let escape_dangling = reports.join("escape_new.txt");
+        symlink(outside.join("brand_new.txt"), &escape_dangling).unwrap();
+
+        let cfg = FsHostConfig::new(&repo)
+            .with_read_paths([repo.clone()])
+            .with_write_paths([reports.clone()])
+            .with_delete_paths([reports.clone()]);
+
+        let mut interp = Interpreter::standard("UTC");
+        interp.register_host_module(fs_module(cfg), "fs").unwrap();
+
+        // 1. fs.READ through escaping symlink must fail with PolicyDenied
+        let err_read = interp
+            .run("# requires: fs\n\"escape_read.txt\" fs.READ")
+            .expect_err("escaping symlink read must be denied");
+        assert!(
+            matches!(err_read, ForthicError::PolicyDenied { .. }),
+            "expected PolicyDenied on symlink read, got: {err_read:?}"
+        );
+
+        // 2. fs.WRITE through escaping symlink (existing & dangling) must fail with PolicyDenied
+        let err_write = interp
+            .run("# requires: fs\n\"pwn\" \"reports/escape_write.txt\" fs.WRITE")
+            .expect_err("escaping symlink write must be denied");
+        assert!(
+            matches!(err_write, ForthicError::PolicyDenied { .. }),
+            "expected PolicyDenied on symlink write, got: {err_write:?}"
+        );
+
+        let err_dangling = interp
+            .run("# requires: fs\n\"pwn\" \"reports/escape_new.txt\" fs.WRITE")
+            .expect_err("dangling escaping symlink write must be denied");
+        assert!(
+            matches!(err_dangling, ForthicError::PolicyDenied { .. }),
+            "expected PolicyDenied on dangling symlink write, got: {err_dangling:?}"
+        );
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "TOP_SECRET");
+        assert!(!outside.join("brand_new.txt").exists());
+
+        // 3. fs.RM through escaping symlink must fail with PolicyDenied
+        let err_rm = interp
+            .run("# requires: fs\n\"reports/escape_write.txt\" fs.RM")
+            .expect_err("escaping symlink delete must be denied");
+        assert!(
+            matches!(err_rm, ForthicError::PolicyDenied { .. }),
+            "expected PolicyDenied on symlink delete, got: {err_rm:?}"
+        );
+        assert!(secret.exists());
+
+        // 4. fs.LS must skip escaping symlinks while returning benign files
+        interp
+            .run("# requires: fs\n{ .recursive TRUE .files_only TRUE } ~> fs.LS")
+            .expect("fs.LS must succeed");
+        let list = interp.stack_pop().unwrap();
+        let rendered = format!("{list:?}");
+        assert!(rendered.contains("ok.txt"));
+        assert!(!rendered.contains("escape_read.txt"));
+        assert!(!rendered.contains("escape_write.txt"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

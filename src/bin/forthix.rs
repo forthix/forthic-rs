@@ -6,8 +6,9 @@
 //! - `forthix run    <file> --policy <toml> [--store <path> --intent <text>]`
 //! - `forthix demo`
 
+#![allow(clippy::result_large_err, clippy::type_complexity)]
+
 use clap::{Parser, Subcommand};
-use forthic::crystallize::CrystallizeStore;
 use forthic::module::{InterpreterContext, ModuleWord};
 use forthic::modules::host::{
     build_sampling_rpc_request, fs_module, git_module, github_module, llm_module,
@@ -21,10 +22,9 @@ use forthic::policy::{
 use forthic::repl::{get_slash_doc, value_to_stack_type, ReplHelper, SLASH_COMMANDS};
 use forthic::sandbox::{enforce_capabilities, SandboxStatus};
 use forthic::telemetry::{count_code_loc, emit_if_enabled, TelemetryEvent};
-use forthic::verify::{
-    format_capability, verify, verify_with_initial_stack, Policy, VerifyReport,
-};
+use forthic::verify::{format_capability, verify, verify_with_initial_stack, Policy, VerifyReport};
 use forthic::vocab::{format_word_line, CORE_WORD_GROUPS};
+use forthic::word_store::WordStore;
 use forthic::{CompiledProgram, ForthicError, ForthicValue, Interpreter, Module, Word};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -402,7 +402,10 @@ fn resolve_cli_policy(
     }
     let root_policy = repo_dir.join("policy.toml");
     if root_policy.exists() {
-        return Ok((load_policy(&root_policy)?, root_policy.display().to_string()));
+        return Ok((
+            load_policy(&root_policy)?,
+            root_policy.display().to_string(),
+        ));
     }
     Ok((Policy::new(), "default-deny (pure)".to_string()))
 }
@@ -448,7 +451,9 @@ fn forthic_value_to_json(val: &ForthicValue) -> serde_json::Value {
         ForthicValue::Bool(b) => serde_json::Value::Bool(*b),
         ForthicValue::Int(i) => serde_json::json!(i),
         ForthicValue::Float(f) => serde_json::json!(f),
-        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => serde_json::Value::String(s.clone()),
+        ForthicValue::String(s) | ForthicValue::DotSymbol(s) => {
+            serde_json::Value::String(s.clone())
+        }
         ForthicValue::Array(items) => {
             serde_json::Value::Array(items.iter().map(forthic_value_to_json).collect())
         }
@@ -684,10 +689,7 @@ fn collect_trace_words(events: &[TraceEvent]) -> Vec<String> {
 
 /// Bridge `SamplingRequest`s from a Landlocked worker thread onto an unconfined
 /// `LlmBackend` on the parent thread.
-fn run_proxied_backend_loop(
-    rx: mpsc::Receiver<SamplingRequest>,
-    backend: Arc<dyn LlmBackend>,
-) {
+fn run_proxied_backend_loop(rx: mpsc::Receiver<SamplingRequest>, backend: Arc<dyn LlmBackend>) {
     for req in rx {
         let res = backend.complete(&req.data_json, &req.prompt);
         let _ = req.reply.send(res);
@@ -712,7 +714,9 @@ fn handle_mcp_sampling_request<I>(
         req.max_tokens,
     );
     if writeln!(stdout, "{rpc_req}").is_err() || stdout.flush().is_err() {
-        let _ = req.reply.send(Err("Failed writing MCP sampling request to stdout".to_string()));
+        let _ = req.reply.send(Err(
+            "Failed writing MCP sampling request to stdout".to_string()
+        ));
         return;
     }
 
@@ -720,7 +724,9 @@ fn handle_mcp_sampling_request<I>(
         let line = match line_res {
             Ok(l) => l,
             Err(e) => {
-                let _ = req.reply.send(Err(format!("Failed reading MCP sampling response: {e}")));
+                let _ = req
+                    .reply
+                    .send(Err(format!("Failed reading MCP sampling response: {e}")));
                 return;
             }
         };
@@ -737,9 +743,9 @@ fn handle_mcp_sampling_request<I>(
         }
     }
 
-    let _ = req
-        .reply
-        .send(Err("EOF while waiting for MCP sampling/createMessage response".to_string()));
+    let _ = req.reply.send(Err(
+        "EOF while waiting for MCP sampling/createMessage response".to_string(),
+    ));
 }
 
 fn print_box_to<W: Write>(mut w: W, st: Style, title: &str, rows: &[(&str, String)]) {
@@ -747,7 +753,12 @@ fn print_box_to<W: Write>(mut w: W, st: Style, title: &str, rows: &[(&str, Strin
     let header = format!("┌─ {} ", title);
     let header_chars = header.chars().count();
     let fill = width.saturating_sub(header_chars + 1);
-    let _ = writeln!(w, "{}{}", st.bold(&header), st.dim(&format!("{}┐", "─".repeat(fill))));
+    let _ = writeln!(
+        w,
+        "{}{}",
+        st.bold(&header),
+        st.dim(&format!("{}┐", "─".repeat(fill)))
+    );
 
     let label_w = rows.iter().map(|(k, _)| k.len()).max().unwrap_or(10);
     for (label, value) in rows {
@@ -958,7 +969,11 @@ fn cmd_vocab(
                 } else {
                     sw.capabilities.join(", ")
                 };
-                println!("  {}  {}", st.bold(&sw.name), st.dim(&format!("[cap: {caps}]")));
+                println!(
+                    "  {}  {}",
+                    st.bold(&sw.name),
+                    st.dim(&format!("[cap: {caps}]"))
+                );
                 for wrapped in wrap_lines(&sw.intent, 88, "    ", "    ") {
                     println!("{}", st.dim(&wrapped));
                 }
@@ -1008,45 +1023,68 @@ fn preload_saved_words(
     if !db_path.exists() {
         return Vec::new();
     }
-    let Ok(store) = CrystallizeStore::open(db_path) else {
+    let Ok(store) = WordStore::open(db_path) else {
         return Vec::new();
     };
-    let Ok(entries) = store.list_allowed(&policy.modules) else {
+    let Ok(mut entries) = store.list_allowed(&policy.modules) else {
         return Vec::new();
     };
+    // Sort deterministically by creation order (`id ASC`) and run fixed-point passes
+    // so saved word `B` calling saved word `A` loads cleanly regardless of hit counts.
+    entries.sort_by_key(|e| e.id);
 
+    let mut pending: Vec<_> = entries
+        .into_iter()
+        .filter_map(|e| extract_defined_word_name(&e.forthic_pipeline).map(|n| (n, e)))
+        .collect();
     let mut seen = BTreeSet::new();
     let mut loaded = Vec::new();
-    for entry in entries {
-        let Some(name) = extract_defined_word_name(&entry.forthic_pipeline) else {
-            continue;
-        };
-        if !seen.insert(name.clone()) {
-            continue;
+
+    for _pass in 0..8 {
+        if pending.is_empty() {
+            break;
         }
-        let Ok(prog) = interp.compile(&entry.forthic_pipeline) else {
-            continue;
-        };
-        let rep = verify(&prog, policy);
-        if !rep.ok {
-            continue;
+        let mut next_pending = Vec::new();
+        let mut progressed = false;
+
+        for (name, entry) in pending {
+            if seen.contains(&name) {
+                continue;
+            }
+            let Ok(prog) = interp.compile(&entry.forthic_pipeline) else {
+                next_pending.push((name, entry));
+                continue;
+            };
+            let rep = verify(&prog, policy);
+            if !rep.ok {
+                continue;
+            }
+            if interp.execute_compiled(&prog).is_err() {
+                next_pending.push((name, entry));
+                continue;
+            }
+            seen.insert(name.clone());
+            progressed = true;
+
+            let mut caps = CapabilitySet::empty();
+            for def in &prog.definitions {
+                caps.extend_from(&def.capabilities());
+            }
+            if caps.is_empty() {
+                caps = entry.verified_caps.clone();
+            }
+            let cap_strs: Vec<String> = caps.iter().map(format_capability).collect();
+            loaded.push(SavedWordSummary {
+                name,
+                intent: entry.intent,
+                capabilities: cap_strs,
+            });
         }
-        if interp.execute_compiled(&prog).is_err() {
-            continue;
+
+        pending = next_pending;
+        if !progressed {
+            break;
         }
-        let mut caps = CapabilitySet::empty();
-        for def in &prog.definitions {
-            caps.extend_from(&def.capabilities());
-        }
-        if caps.is_empty() {
-            caps = entry.verified_caps.clone();
-        }
-        let cap_strs: Vec<String> = caps.iter().map(format_capability).collect();
-        loaded.push(SavedWordSummary {
-            name,
-            intent: entry.intent,
-            capabilities: cap_strs,
-        });
     }
     loaded
 }
@@ -1152,7 +1190,11 @@ fn cmd_verify(
         repo_dir,
         report.ok,
         "verify",
-        if report.ok { None } else { Some(&report.summary) },
+        if report.ok {
+            None
+        } else {
+            Some(&report.summary)
+        },
         started.elapsed().as_secs_f64() * 1000.0,
         None,
         false,
@@ -1180,7 +1222,11 @@ fn print_verify_report(title: &str, report: &VerifyReport) {
         st.red("✗ BLOCKED")
     };
     println!("{}  {}", badge, st.dim(title));
-    println!("  {} {}", st.dim("Capabilities:"), format_caps_list(&report.capabilities));
+    println!(
+        "  {} {}",
+        st.dim("Capabilities:"),
+        format_caps_list(&report.capabilities)
+    );
     if !report.tags.is_empty() {
         let tags: Vec<&str> = report.tags.iter().map(String::as_str).collect();
         println!("  {} {}", st.dim("Tags:"), st.dim(&tags.join(", ")));
@@ -1235,78 +1281,88 @@ fn cmd_plan(
     let loc = count_code_loc(&script);
     let effective_store = resolve_store_path(store, repo_dir);
 
-    let mut interp = build_interpreter(repo_dir, fixture, &policy);
-    let _ = preload_saved_words(&mut interp, &policy, effective_store.as_deref());
-    let program = match interp.compile(&script) {
-        Ok(p) => p,
-        Err(e) => {
-            let err_str = e.to_string();
+    let repo_for_thread = repo_dir.to_path_buf();
+    let fixture_for_thread = fixture.map(Path::to_path_buf);
+    let policy_for_thread = policy.clone();
+    let script_for_thread = script.clone();
+    let store_for_thread = effective_store.clone();
+
+    // Execute compile -> verify -> Landlock -> dry-run execution inside a dedicated
+    // worker thread so read-side host words (fs.READ, git.LOG, github.ISSUES) are
+    // kernel-confined during dry-run previews too.
+    let worker = std::thread::spawn(move || -> Result<(VerifyReport, SandboxStatus, Vec<TraceEvent>), (&'static str, Option<VerifyReport>, String, Vec<String>)> {
+        let mut interp = build_interpreter(
+            &repo_for_thread,
+            fixture_for_thread.as_deref(),
+            &policy_for_thread,
+        );
+        let _ = preload_saved_words(&mut interp, &policy_for_thread, store_for_thread.as_deref());
+        let program = interp
+            .compile(&script_for_thread)
+            .map_err(|e| ("compile", None, e.to_string(), Vec::new()))?;
+
+        let words_used = collect_program_words(&program);
+        let report = verify(&program, &policy_for_thread);
+        if !report.ok {
+            let summary = report.summary.clone();
+            return Err(("verify", Some(report), summary, words_used));
+        }
+
+        let mut caps_to_enforce = report.capabilities.clone();
+        if let Some(ref fpath) = fixture_for_thread {
+            caps_to_enforce.insert(Capability::FsRead(fpath.clone()));
+        }
+        let sandbox_status = enforce_capabilities(&caps_to_enforce)
+            .map_err(|e| ("run", Some(report.clone()), format!("sandbox enforcement failed: {e}"), words_used.clone()))?;
+
+        let trace = Arc::new(VecTraceSink::new());
+        interp.set_trace_sink(Some(trace.clone()));
+        interp.set_exec_context(ExecContext::new().with_dry_run(true));
+
+        interp
+            .execute_compiled(&program)
+            .map_err(|e| ("run", Some(report.clone()), e.to_string(), words_used))?;
+
+        Ok((report, sandbox_status, trace.events()))
+    });
+
+    let (report, sandbox_status, events) = match worker.join() {
+        Err(_) => {
+            eprintln!("{} dry-run worker thread panicked", err_st.red("error:"));
+            return ExitCode::from(1);
+        }
+        Ok(Err((stage, maybe_report, err_str, words_used))) => {
             emit_if_enabled(&TelemetryEvent::new(
                 "cli",
                 "plan",
                 repo_dir,
                 false,
-                "compile",
+                stage,
                 Some(&err_str),
                 started.elapsed().as_secs_f64() * 1000.0,
                 None,
                 false,
                 loc,
-                Vec::new(),
+                words_used,
             ));
-            eprintln!("{} compile failed: {err_str}", err_st.red("✗ BLOCKED"));
+            if stage == "verify" {
+                if let Some(rep) = maybe_report {
+                    if json_out {
+                        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                    } else {
+                        print_verify_report("forthix plan", &rep);
+                    }
+                }
+            } else if stage == "compile" {
+                eprintln!("{} compile failed: {err_str}", err_st.red("✗ BLOCKED"));
+            } else {
+                eprintln!("{} dry-run failed: {err_str}", err_st.red("error:"));
+            }
             return ExitCode::from(1);
         }
+        Ok(Ok(res)) => res,
     };
 
-    let words_used = collect_program_words(&program);
-    let report = verify(&program, &policy);
-    if !report.ok {
-        emit_if_enabled(&TelemetryEvent::new(
-            "cli",
-            "plan",
-            repo_dir,
-            false,
-            "verify",
-            Some(&report.summary),
-            started.elapsed().as_secs_f64() * 1000.0,
-            None,
-            false,
-            loc,
-            words_used,
-        ));
-        if json_out {
-            println!("{}", serde_json::to_string_pretty(&report).unwrap());
-        } else {
-            print_verify_report("forthix plan", &report);
-        }
-        return ExitCode::from(1);
-    }
-
-    let trace = Arc::new(VecTraceSink::new());
-    interp.set_trace_sink(Some(trace.clone()));
-    interp.set_exec_context(ExecContext::new().with_dry_run(true));
-
-    if let Err(e) = interp.execute_compiled(&program) {
-        let err_str = e.to_string();
-        emit_if_enabled(&TelemetryEvent::new(
-            "cli",
-            "plan",
-            repo_dir,
-            false,
-            "run",
-            Some(&err_str),
-            started.elapsed().as_secs_f64() * 1000.0,
-            None,
-            false,
-            loc,
-            words_used,
-        ));
-        eprintln!("{} dry-run failed: {err_str}", err_st.red("error:"));
-        return ExitCode::from(1);
-    }
-
-    let events = trace.events();
     let traced_words = collect_trace_words(&events);
     emit_if_enabled(&TelemetryEvent::new(
         "cli",
@@ -1316,7 +1372,7 @@ fn cmd_plan(
         "run",
         None,
         started.elapsed().as_secs_f64() * 1000.0,
-        None,
+        Some(format!("{sandbox_status:?}")),
         false,
         loc,
         traced_words,
@@ -1344,7 +1400,11 @@ fn cmd_plan(
                 planned_actions.len()
             ))
         );
-        println!("  {} {}", st.dim("Capabilities:"), format_caps_list(&report.capabilities));
+        println!(
+            "  {} {}",
+            st.dim("Capabilities:"),
+            format_caps_list(&report.capabilities)
+        );
         for act in &planned_actions {
             println!("  {} {}", st.dim("•"), act);
         }
@@ -1595,7 +1655,7 @@ fn cmd_run(
                         let _ = fs::create_dir_all(parent);
                     }
                 }
-                match CrystallizeStore::open(db_path)
+                match WordStore::open(db_path)
                     .and_then(|s| s.save(&intent_label, &vocabs, &to_save, &report.capabilities))
                 {
                     Ok(id) => saved_id = Some(id),
@@ -1627,8 +1687,7 @@ fn cmd_run(
                     llm_calls,
                     plumbing_tokens: 0,
                     saved_id,
-                    saved_name: saved_id
-                        .and_then(|_| save_name.map(|n| n.trim().to_string())),
+                    saved_name: saved_id.and_then(|_| save_name.map(|n| n.trim().to_string())),
                     actions,
                     trace: events,
                 };
@@ -1643,9 +1702,7 @@ fn cmd_run(
                             SandboxStatus::FullyEnforced => {
                                 err_st.green("ENFORCED (Landlock ABI::V5)")
                             }
-                            SandboxStatus::PartiallyEnforced => {
-                                err_st.yellow("PARTIALLY ENFORCED")
-                            }
+                            SandboxStatus::PartiallyEnforced => err_st.yellow("PARTIALLY ENFORCED"),
                             SandboxStatus::NotEnforced => err_st.yellow("NOT ENFORCED"),
                             SandboxStatus::Unsupported => err_st.dim("UNSUPPORTED (non-Linux)"),
                         };
@@ -1687,7 +1744,11 @@ fn cmd_run(
                             duration_ms,
                             saved_part
                         );
-                        eprintln!("{} {}", err_st.green("✓ VERIFIED"), err_st.dim(&format!("· {meta}")));
+                        eprintln!(
+                            "{} {}",
+                            err_st.green("✓ VERIFIED"),
+                            err_st.dim(&format!("· {meta}"))
+                        );
                     }
                 }
             }
@@ -1749,10 +1810,20 @@ fn cmd_demo(json_out: bool) -> ExitCode {
     run_git(&["init", "-q"]);
     fs::write(repo.join("verify.rs"), "// verifier").unwrap();
     run_git(&["add", "verify.rs"]);
-    run_git(&["commit", "-q", "-m", "feat(verify): add static pre-flight verifier"]);
+    run_git(&[
+        "commit",
+        "-q",
+        "-m",
+        "feat(verify): add static pre-flight verifier",
+    ]);
     fs::write(repo.join("sandbox.rs"), "// landlock").unwrap();
     run_git(&["add", "sandbox.rs"]);
-    run_git(&["commit", "-q", "-m", "feat(sandbox): add Linux Landlock bridge"]);
+    run_git(&[
+        "commit",
+        "-q",
+        "-m",
+        "feat(sandbox): add Linux Landlock bridge",
+    ]);
 
     fs::write(
         &fixture,
@@ -1831,7 +1902,7 @@ fn cmd_demo(json_out: bool) -> ExitCode {
     .expect("V1 worker panicked");
     let v1_ms = v1_started.elapsed().as_secs_f64() * 1000.0;
 
-    let store = CrystallizeStore::open(&db_path).expect("open crystallize db");
+    let store = WordStore::open(&db_path).expect("open crystallize db");
     let vocabs: BTreeSet<String> = v1_report.requires.iter().cloned().collect();
     let cid = store
         .save(
@@ -1930,7 +2001,10 @@ TO-JSON "reports/high-priority.json" fs.WRITE
         );
         println!("{}", st.dim(&"─".repeat(76)));
 
-        println!("\n{}", st.bold("1. Verified Release Audit & Saved-Word Replay"));
+        println!(
+            "\n{}",
+            st.bold("1. Verified Release Audit & Saved-Word Replay")
+        );
         println!(
             "   {} {}",
             st.dim("Pipeline:"),
@@ -1954,7 +2028,10 @@ TO-JSON "reports/high-priority.json" fs.WRITE
             ))
         );
 
-        println!("\n{}", st.bold("2. Lethal Trifecta Exfiltration Attack (Blocked Twice)"));
+        println!(
+            "\n{}",
+            st.bold("2. Lethal Trifecta Exfiltration Attack (Blocked Twice)")
+        );
         println!(
             "   {} {}",
             st.dim("Attack:  "),
@@ -1984,12 +2061,9 @@ TO-JSON "reports/high-priority.json" fs.WRITE
 
         println!("\n{}", st.bold("3. Dry-Run Plan (Zero Disk Mutations)"));
         println!(
-            "   {} {}",
+            "   {} Previewed {} planned actions · 0 files touched · 0 API calls",
             st.green("✓"),
-            format!(
-                "Previewed {} planned actions · 0 files touched · 0 API calls",
-                v4_actions.len()
-            )
+            v4_actions.len()
         );
         println!(
             "   {} {}",
@@ -2040,9 +2114,9 @@ fn cmd_mcp(
     no_sandbox: bool,
 ) -> ExitCode {
     let repo_dir = repo.unwrap_or_else(|| Path::new(".")).to_path_buf();
-    let policy = match policy_path {
+    let (policy, policy_label) = match policy_path {
         Some(p) => match load_policy(p) {
-            Ok(pol) => pol,
+            Ok(pol) => (pol, p.display().to_string()),
             Err(e) => {
                 eprintln!("forthix mcp error: {e}");
                 return ExitCode::from(2);
@@ -2060,13 +2134,16 @@ fn cmd_mcp(
             };
             match candidate {
                 Some(p) => match load_policy(&p) {
-                    Ok(pol) => pol,
+                    Ok(pol) => (pol, p.display().to_string()),
                     Err(e) => {
                         eprintln!("forthix mcp error: {e}");
                         return ExitCode::from(2);
                     }
                 },
-                None => default_workspace_policy(&repo_dir),
+                None => (
+                    default_workspace_policy(&repo_dir),
+                    "default (built-in workspace policy)".to_string(),
+                ),
             }
         }
     };
@@ -2159,14 +2236,34 @@ fn cmd_mcp(
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({}));
                 let (payload, is_error) = match name {
+                    "forthix_status" => {
+                        let t0 = Instant::now();
+                        let res = mcp_tool_status(
+                            &repo_dir,
+                            &policy_label,
+                            &policy,
+                            &store_path,
+                            no_sandbox,
+                        );
+                        emit_if_enabled(&TelemetryEvent::new(
+                            "mcp",
+                            "status",
+                            &repo_dir,
+                            true,
+                            "run",
+                            None,
+                            t0.elapsed().as_secs_f64() * 1000.0,
+                            None,
+                            false,
+                            0,
+                            Vec::new(),
+                        ));
+                        (res, false)
+                    }
                     "forthix_vocab" => {
                         let t0 = Instant::now();
-                        let res = mcp_tool_vocab(
-                            &repo_dir,
-                            fixture,
-                            &policy,
-                            Some(store_path.as_path()),
-                        );
+                        let res =
+                            mcp_tool_vocab(&repo_dir, fixture, &policy, Some(store_path.as_path()));
                         emit_if_enabled(&TelemetryEvent::new(
                             "mcp",
                             "vocab",
@@ -2236,6 +2333,15 @@ fn cmd_mcp(
 fn mcp_tool_definitions() -> serde_json::Value {
     serde_json::json!([
         {
+            "name": "forthix_status",
+            "description": "Return read-only status of the active forthix workspace: repo path, policy path, word store path, Landlock sandbox availability, allowed modules, and saved word count.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "forthix_vocab",
             "description": "Return active policy-allowed Forthic v1.0 host modules and auto-generated LiftingMeta (descriptions, examples, signatures, and 4-line flow pattern).",
             "inputSchema": {
@@ -2269,6 +2375,35 @@ fn mcp_tool_definitions() -> serde_json::Value {
             }
         }
     ])
+}
+
+fn mcp_tool_status(
+    repo: &Path,
+    policy_label: &str,
+    policy: &Policy,
+    store_path: &Path,
+    no_sandbox: bool,
+) -> serde_json::Value {
+    let allowed_modules: Vec<String> = policy.modules.iter().cloned().collect();
+    let saved_word_count = if store_path.exists() {
+        WordStore::open(store_path)
+            .and_then(|s| s.list_allowed(&policy.modules))
+            .map(|entries| entries.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let sandbox_available = cfg!(all(target_os = "linux", feature = "sandbox")) && !no_sandbox;
+
+    serde_json::json!({
+        "ok": true,
+        "repo": repo.display().to_string(),
+        "policy_path": policy_label,
+        "store_path": store_path.display().to_string(),
+        "sandbox_available": sandbox_available,
+        "allowed_modules": allowed_modules,
+        "saved_word_count": saved_word_count,
+    })
 }
 
 fn mcp_tool_vocab(
@@ -2428,18 +2563,18 @@ where
                         let _ = fs::create_dir_all(parent);
                     }
                 }
-                match CrystallizeStore::open(db_path)
-                    .and_then(|s| s.lookup(intent_q, &policy.modules, 1))
+                match WordStore::open(db_path).and_then(|s| s.lookup(intent_q, &policy.modules, 1))
                 {
                     Ok(mut entries) if !entries.is_empty() => {
                         let entry = entries.remove(0);
-                        if let Ok(s) = CrystallizeStore::open(db_path) {
+                        if let Ok(s) = WordStore::open(db_path) {
                             let _ = s.record_hit(entry.id);
                         }
                         saved_hit = true;
                         saved_id = Some(entry.id);
                         // If the saved entry is a `: NAME ... ;` definition, invoke `NAME` on replay
-                        if let Some(word_name) = extract_defined_word_name(&entry.forthic_pipeline) {
+                        if let Some(word_name) = extract_defined_word_name(&entry.forthic_pipeline)
+                        {
                             format!("{}\n{word_name}", entry.forthic_pipeline)
                         } else {
                             entry.forthic_pipeline
@@ -2515,7 +2650,7 @@ where
             return Err((Some(report), "verification failed".to_string()));
         }
 
-        let sandbox_status = if no_sandbox || dry_run {
+        let sandbox_status = if no_sandbox {
             SandboxStatus::NotEnforced
         } else {
             let mut caps = report.capabilities.clone();
@@ -2624,10 +2759,7 @@ where
                 loc,
                 Vec::new(),
             ));
-            (
-                serde_json::json!({ "ok": false, "error": msg }),
-                true,
-            )
+            (serde_json::json!({ "ok": false, "error": msg }), true)
         }
         Ok(Ok((report, sandbox, steps, llm_calls, stack_top, result_json, events))) => {
             if !dry_run && !saved_hit {
@@ -2643,7 +2775,7 @@ where
                                 let _ = fs::create_dir_all(parent);
                             }
                         }
-                        if let Ok(store) = CrystallizeStore::open(db_path) {
+                        if let Ok(store) = WordStore::open(db_path) {
                             if let Ok(id) =
                                 store.save(label, &vocabs, &to_save, &report.capabilities)
                             {
@@ -2814,7 +2946,10 @@ fn extract_defined_word_name(code: &str) -> Option<String> {
     None
 }
 
-fn collect_required_modules_from_lines(lines: &[String], allowed_modules: &BTreeSet<String>) -> Vec<String> {
+fn collect_required_modules_from_lines(
+    lines: &[String],
+    allowed_modules: &BTreeSet<String>,
+) -> Vec<String> {
     let mut found = BTreeSet::new();
     for line in lines {
         for tok in line.split_whitespace() {
@@ -2874,7 +3009,8 @@ fn cmd_repl(
     let worker_policy = policy.clone();
 
     let worker_handle = std::thread::spawn(move || {
-        let mut interp = build_interpreter_with_llm(&worker_repo, None, &worker_policy, llm_override);
+        let mut interp =
+            build_interpreter_with_llm(&worker_repo, None, &worker_policy, llm_override);
         let sandbox_status = if no_sandbox {
             SandboxStatus::NotEnforced
         } else {
@@ -2935,7 +3071,8 @@ fn cmd_repl(
                     };
                     let initial_types: Vec<StackType> =
                         prev_stack.iter().map(value_to_stack_type).collect();
-                    let report = verify_with_initial_stack(&program, &worker_policy, &initial_types);
+                    let report =
+                        verify_with_initial_stack(&program, &worker_policy, &initial_types);
                     if !report.ok {
                         let _ = reply_tx.send(ReplReply::EvalErr {
                             stage: "verify",
@@ -2993,14 +3130,31 @@ fn cmd_repl(
     };
 
     // Load any saved `: NAME ... ;` words from `.forthix/words.sqlite` allowed by policy
+    // in dependency-safe order (`id ASC`, with fixed-point retry passes).
     if store_path.exists() {
-        if let Ok(store_db) = CrystallizeStore::open(&store_path) {
-            if let Ok(entries) = store_db.list_allowed(&policy.modules) {
-                for entry in entries {
-                    if let Some(word_name) = extract_defined_word_name(&entry.forthic_pipeline) {
+        if let Ok(store_db) = WordStore::open(&store_path) {
+            if let Ok(mut entries) = store_db.list_allowed(&policy.modules) {
+                entries.sort_by_key(|e| e.id);
+                let mut pending: Vec<_> = entries
+                    .into_iter()
+                    .filter_map(|e| extract_defined_word_name(&e.forthic_pipeline).map(|n| (n, e)))
+                    .collect();
+                let mut seen = BTreeSet::new();
+                for _pass in 0..8 {
+                    if pending.is_empty() {
+                        break;
+                    }
+                    let mut next_pending = Vec::new();
+                    let mut progressed = false;
+                    for (word_name, entry) in pending {
+                        if seen.contains(&word_name) {
+                            continue;
+                        }
                         if let Some(ReplReply::Defined(Ok(_))) =
                             send_worker(ReplCmd::DefineSaved(entry.forthic_pipeline.clone()))
                         {
+                            seen.insert(word_name.clone());
+                            progressed = true;
                             let caps: Vec<String> =
                                 entry.verified_caps.iter().map(format_capability).collect();
                             helper.add_custom_word(
@@ -3009,7 +3163,13 @@ fn cmd_repl(
                                 format!("Saved word: {}", entry.intent),
                                 caps,
                             );
+                        } else {
+                            next_pending.push((word_name, entry));
                         }
+                    }
+                    pending = next_pending;
+                    if !progressed {
+                        break;
                     }
                 }
             }
@@ -3036,7 +3196,9 @@ fn cmd_repl(
     );
     println!(
         "{}",
-        st.dim("Type Forthic (Tab to complete), /vocab, /doc <WORD>, /0 to zoom, /save <NAME>, /help")
+        st.dim(
+            "Type Forthic (Tab to complete), /vocab, /doc <WORD>, /0 to zoom, /save <NAME>, /help"
+        )
     );
 
     let mut undo_stack: Vec<Vec<ForthicValue>> = Vec::new();
@@ -3046,235 +3208,233 @@ fn cmd_repl(
     let mut next_prefill: Option<String> = None;
 
     // Shared turn processor returning `(continue_loop, try_depth, next_prefill)`
-    let mut handle_line =
-        |raw_line: &str, helper_ref: &mut ReplHelper| -> (bool, usize, Option<String>) {
-            let trimmed = raw_line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                return (true, try_stack.len(), None);
-            }
+    let mut handle_line = |raw_line: &str,
+                           helper_ref: &mut ReplHelper|
+     -> (bool, usize, Option<String>) {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return (true, try_stack.len(), None);
+        }
 
-            // Helper closure for executing a Forthic expression (live or inside a `/try` branch)
-            let run_expr = |expr: &str,
-                            cur_stack: &mut Vec<ForthicValue>,
-                            u_stack: &mut Vec<Vec<ForthicValue>>,
-                            h_lines: &mut Vec<String>,
-                            t_stack: &mut Vec<TryCheckpoint>,
-                            h_ref: &mut ReplHelper,
-                            quiet_print: bool|
-             -> Result<bool, String> {
-                let in_try = !t_stack.is_empty();
-                let prev_snapshot = cur_stack.clone();
-                match send_worker(ReplCmd::Eval {
-                    code: expr.to_string(),
-                    dry_run: in_try,
-                }) {
-                    Some(ReplReply::EvalOk {
-                        stack,
-                        report,
-                        duration_ms,
-                        defined_words,
-                    }) => {
-                        u_stack.push(prev_snapshot);
-                        h_lines.push(expr.to_string());
-                        h_ref.set_last_line(h_lines.last().cloned());
-                        if let Some(cp) = t_stack.last_mut() {
-                            cp.trial_lines.push(expr.to_string());
-                        }
-                        *cur_stack = stack;
-                        for wname in defined_words {
-                            h_ref.add_custom_word(
-                                wname,
-                                "( ... -- ... )",
-                                "Session-defined word",
-                                Vec::new(),
-                            );
-                        }
-                        if !quiet_print {
-                            let tag_prefix = match t_stack.len() {
-                                0 => String::new(),
-                                1 => "try".to_string(),
-                                n => format!("try:{n}"),
-                            };
-                            print_stack_indexed_with_prefix(cur_stack, Some(5), &tag_prefix, st);
-                            let caps_summary = if report.capabilities.is_empty() {
-                                "pure".to_string()
-                            } else {
-                                format_caps_list(&report.capabilities)
-                            };
-                            if in_try {
-                                println!(
-                                    "{} {}",
-                                    st.yellow("✓ TRY (dry-run)"),
-                                    st.dim(&format!("· {caps_summary} · {duration_ms:.1} ms"))
-                                );
-                            } else {
-                                println!(
-                                    "{} {}",
-                                    st.green("✓"),
-                                    st.dim(&format!(
-                                        "{caps_summary} · {sb_label} · {duration_ms:.1} ms"
-                                    ))
-                                );
-                            }
-                        }
-                        Ok(true)
+        // Helper closure for executing a Forthic expression (live or inside a `/try` branch)
+        let run_expr = |expr: &str,
+                        cur_stack: &mut Vec<ForthicValue>,
+                        u_stack: &mut Vec<Vec<ForthicValue>>,
+                        h_lines: &mut Vec<String>,
+                        t_stack: &mut Vec<TryCheckpoint>,
+                        h_ref: &mut ReplHelper,
+                        quiet_print: bool|
+         -> Result<bool, String> {
+            let in_try = !t_stack.is_empty();
+            let prev_snapshot = cur_stack.clone();
+            match send_worker(ReplCmd::Eval {
+                code: expr.to_string(),
+                dry_run: in_try,
+            }) {
+                Some(ReplReply::EvalOk {
+                    stack,
+                    report,
+                    duration_ms,
+                    defined_words,
+                }) => {
+                    u_stack.push(prev_snapshot);
+                    h_lines.push(expr.to_string());
+                    h_ref.set_last_line(h_lines.last().cloned());
+                    if let Some(cp) = t_stack.last_mut() {
+                        cp.trial_lines.push(expr.to_string());
                     }
-                    Some(ReplReply::EvalErr {
-                        stage,
-                        message,
-                        report,
-                    }) => {
-                        if let Some(rep) = report {
-                            if !rep.ok {
-                                eprintln!("{} {}", err_st.red("✗ BLOCKED"), rep.summary);
-                                for v in &rep.violations {
-                                    eprintln!("  {} {v}", err_st.red("•"));
-                                }
-                            } else {
-                                eprintln!("{} ({stage}) {message}", err_st.red("✗ ERROR"));
-                            }
-                        } else {
-                            eprintln!("{} ({stage}) {message}", err_st.red("✗ BLOCKED"));
-                        }
-                        Err(message)
+                    *cur_stack = stack;
+                    for wname in defined_words {
+                        h_ref.add_custom_word(
+                            wname,
+                            "( ... -- ... )",
+                            "Session-defined word",
+                            Vec::new(),
+                        );
                     }
-                    _ => {
-                        eprintln!("{} REPL worker disconnected", err_st.red("error:"));
-                        Ok(false)
-                    }
-                }
-            };
-
-            // Outer-host `/slash` meta-commands
-            if trimmed.starts_with('/') {
-                let mut parts = trimmed.split_whitespace();
-                let cmd = parts.next().unwrap_or("");
-                let rest: Vec<&str> = parts.collect();
-
-                if cmd == "/quit" || cmd == "/exit" {
-                    return (false, try_stack.len(), None);
-                }
-                if cmd == "/help" {
-                    println!("{}", st.bold("REPL Meta-Commands:"));
-                    for (name, desc) in SLASH_COMMANDS {
-                        println!("  {:<10} {}", st.cyan(name), st.dim(desc));
-                    }
-                    return (true, try_stack.len(), None);
-                }
-                if cmd == "/stack" {
-                    let prefix = match try_stack.len() {
-                        0 => String::new(),
-                        1 => "try".to_string(),
-                        n => format!("try:{n}"),
-                    };
-                    print_stack_indexed_with_prefix(&current_stack, None, &prefix, st);
-                    return (true, try_stack.len(), None);
-                }
-                if cmd == "/vocab" {
-                    let _ = cmd_vocab(policy_path, Some(&repo_dir), Some(&store_path), false);
-                    return (true, try_stack.len(), None);
-                }
-                if cmd == "/clear" {
-                    if !current_stack.is_empty() || !history_lines.is_empty() {
-                        undo_stack.push(current_stack.clone());
-                    }
-                    current_stack.clear();
-                    history_lines.clear();
-                    try_stack.clear();
-                    helper_ref.set_last_line(None);
-                    let _ = send_worker(ReplCmd::SetStack(Vec::new()));
-                    println!("{}", st.dim("  (cleared stack and recorded lines)"));
-                    return (true, 0, None);
-                }
-                if cmd == "/undo" {
-                    let min_undo_len = try_stack
-                        .last()
-                        .map(|cp| cp.saved_undo_len)
-                        .unwrap_or(0);
-                    if undo_stack.len() > min_undo_len {
-                        let prev = undo_stack.pop().unwrap();
-                        current_stack = prev.clone();
-                        history_lines.pop();
-                        if let Some(cp) = try_stack.last_mut() {
-                            cp.trial_lines.pop();
-                        }
-                        helper_ref.set_last_line(history_lines.last().cloned());
-                        let _ = send_worker(ReplCmd::SetStack(prev));
-                        println!("{}", st.dim("  (undid last turn)"));
-                        let prefix = match try_stack.len() {
+                    if !quiet_print {
+                        let tag_prefix = match t_stack.len() {
                             0 => String::new(),
                             1 => "try".to_string(),
                             n => format!("try:{n}"),
                         };
-                        print_stack_indexed_with_prefix(&current_stack, Some(5), &prefix, st);
-                    } else if !try_stack.is_empty() {
-                        println!(
-                            "{}",
-                            st.dim("  (at start of /try branch — use /discard to exit)")
-                        );
+                        print_stack_indexed_with_prefix(cur_stack, Some(5), &tag_prefix, st);
+                        let caps_summary = if report.capabilities.is_empty() {
+                            "pure".to_string()
+                        } else {
+                            format_caps_list(&report.capabilities)
+                        };
+                        if in_try {
+                            println!(
+                                "{} {}",
+                                st.yellow("✓ TRY (dry-run)"),
+                                st.dim(&format!("· {caps_summary} · {duration_ms:.1} ms"))
+                            );
+                        } else {
+                            println!(
+                                "{} {}",
+                                st.green("✓"),
+                                st.dim(&format!(
+                                    "{caps_summary} · {sb_label} · {duration_ms:.1} ms"
+                                ))
+                            );
+                        }
+                    }
+                    Ok(true)
+                }
+                Some(ReplReply::EvalErr {
+                    stage,
+                    message,
+                    report,
+                }) => {
+                    if let Some(rep) = report {
+                        if !rep.ok {
+                            eprintln!("{} {}", err_st.red("✗ BLOCKED"), rep.summary);
+                            for v in &rep.violations {
+                                eprintln!("  {} {v}", err_st.red("•"));
+                            }
+                        } else {
+                            eprintln!("{} ({stage}) {message}", err_st.red("✗ ERROR"));
+                        }
                     } else {
-                        println!("{}", st.dim("  (nothing to undo)"));
+                        eprintln!("{} ({stage}) {message}", err_st.red("✗ BLOCKED"));
                     }
-                    return (true, try_stack.len(), None);
+                    Err(message)
                 }
-                if cmd == "/try" {
-                    let expr = trimmed.strip_prefix("/try").unwrap_or("").trim();
-                    try_stack.push(TryCheckpoint {
-                        saved_stack: current_stack.clone(),
-                        saved_undo_len: undo_stack.len(),
-                        saved_history_len: history_lines.len(),
-                        trial_lines: Vec::new(),
-                    });
-                    if expr.is_empty() {
-                        println!(
-                            "{}",
-                            st.dim(&format!(
-                                "  (entered /try branch, depth {} · dry-run · /commit to apply, /discard to roll back)",
-                                try_stack.len()
-                            ))
-                        );
-                    } else if let Ok(false) = run_expr(
-                        expr,
-                        &mut current_stack,
-                        &mut undo_stack,
-                        &mut history_lines,
-                        &mut try_stack,
-                        helper_ref,
-                        false,
-                    ) {
-                        return (false, try_stack.len(), None);
+                _ => {
+                    eprintln!("{} REPL worker disconnected", err_st.red("error:"));
+                    Ok(false)
+                }
+            }
+        };
+
+        // Outer-host `/slash` meta-commands
+        if trimmed.starts_with('/') {
+            let mut parts = trimmed.split_whitespace();
+            let cmd = parts.next().unwrap_or("");
+            let rest: Vec<&str> = parts.collect();
+
+            if cmd == "/quit" || cmd == "/exit" {
+                return (false, try_stack.len(), None);
+            }
+            if cmd == "/help" {
+                println!("{}", st.bold("REPL Meta-Commands:"));
+                for (name, desc) in SLASH_COMMANDS {
+                    println!("  {:<10} {}", st.cyan(name), st.dim(desc));
+                }
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/stack" {
+                let prefix = match try_stack.len() {
+                    0 => String::new(),
+                    1 => "try".to_string(),
+                    n => format!("try:{n}"),
+                };
+                print_stack_indexed_with_prefix(&current_stack, None, &prefix, st);
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/vocab" {
+                let _ = cmd_vocab(policy_path, Some(&repo_dir), Some(&store_path), false);
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/clear" {
+                if !current_stack.is_empty() || !history_lines.is_empty() {
+                    undo_stack.push(current_stack.clone());
+                }
+                current_stack.clear();
+                history_lines.clear();
+                try_stack.clear();
+                helper_ref.set_last_line(None);
+                let _ = send_worker(ReplCmd::SetStack(Vec::new()));
+                println!("{}", st.dim("  (cleared stack and recorded lines)"));
+                return (true, 0, None);
+            }
+            if cmd == "/undo" {
+                let min_undo_len = try_stack.last().map(|cp| cp.saved_undo_len).unwrap_or(0);
+                if undo_stack.len() > min_undo_len {
+                    let prev = undo_stack.pop().unwrap();
+                    current_stack = prev.clone();
+                    history_lines.pop();
+                    if let Some(cp) = try_stack.last_mut() {
+                        cp.trial_lines.pop();
                     }
-                    return (true, try_stack.len(), None);
-                }
-                if cmd == "/discard" {
-                    let Some(cp) = try_stack.pop() else {
-                        println!("{}", st.dim("  Not in a /try branch."));
-                        return (true, 0, None);
-                    };
-                    current_stack = cp.saved_stack.clone();
-                    undo_stack.truncate(cp.saved_undo_len);
-                    history_lines.truncate(cp.saved_history_len);
                     helper_ref.set_last_line(history_lines.last().cloned());
-                    let _ = send_worker(ReplCmd::SetStack(cp.saved_stack));
-                    println!("{}", st.dim("  Discarded /try branch — restored stack."));
+                    let _ = send_worker(ReplCmd::SetStack(prev));
+                    println!("{}", st.dim("  (undid last turn)"));
                     let prefix = match try_stack.len() {
                         0 => String::new(),
                         1 => "try".to_string(),
                         n => format!("try:{n}"),
                     };
                     print_stack_indexed_with_prefix(&current_stack, Some(5), &prefix, st);
-                    return (true, try_stack.len(), None);
+                } else if !try_stack.is_empty() {
+                    println!(
+                        "{}",
+                        st.dim("  (at start of /try branch — use /discard to exit)")
+                    );
+                } else {
+                    println!("{}", st.dim("  (nothing to undo)"));
                 }
-                if cmd == "/commit" {
-                    let Some(cp) = try_stack.pop() else {
-                        println!("{}", st.dim("  Not in a /try branch."));
-                        return (true, 0, None);
-                    };
-                    // Nested commit (depth >= 2 -> parent depth >= 1): merge trial lines into parent
-                    if let Some(parent) = try_stack.last_mut() {
-                        let count = cp.trial_lines.len();
-                        parent.trial_lines.extend(cp.trial_lines);
-                        println!(
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/try" {
+                let expr = trimmed.strip_prefix("/try").unwrap_or("").trim();
+                try_stack.push(TryCheckpoint {
+                    saved_stack: current_stack.clone(),
+                    saved_undo_len: undo_stack.len(),
+                    saved_history_len: history_lines.len(),
+                    trial_lines: Vec::new(),
+                });
+                if expr.is_empty() {
+                    println!(
+                            "{}",
+                            st.dim(&format!(
+                                "  (entered /try branch, depth {} · dry-run · /commit to apply, /discard to roll back)",
+                                try_stack.len()
+                            ))
+                        );
+                } else if let Ok(false) = run_expr(
+                    expr,
+                    &mut current_stack,
+                    &mut undo_stack,
+                    &mut history_lines,
+                    &mut try_stack,
+                    helper_ref,
+                    false,
+                ) {
+                    return (false, try_stack.len(), None);
+                }
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/discard" {
+                let Some(cp) = try_stack.pop() else {
+                    println!("{}", st.dim("  Not in a /try branch."));
+                    return (true, 0, None);
+                };
+                current_stack = cp.saved_stack.clone();
+                undo_stack.truncate(cp.saved_undo_len);
+                history_lines.truncate(cp.saved_history_len);
+                helper_ref.set_last_line(history_lines.last().cloned());
+                let _ = send_worker(ReplCmd::SetStack(cp.saved_stack));
+                println!("{}", st.dim("  Discarded /try branch — restored stack."));
+                let prefix = match try_stack.len() {
+                    0 => String::new(),
+                    1 => "try".to_string(),
+                    n => format!("try:{n}"),
+                };
+                print_stack_indexed_with_prefix(&current_stack, Some(5), &prefix, st);
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/commit" {
+                let Some(cp) = try_stack.pop() else {
+                    println!("{}", st.dim("  Not in a /try branch."));
+                    return (true, 0, None);
+                };
+                // Nested commit (depth >= 2 -> parent depth >= 1): merge trial lines into parent
+                if let Some(parent) = try_stack.last_mut() {
+                    let count = cp.trial_lines.len();
+                    parent.trial_lines.extend(cp.trial_lines);
+                    println!(
                             "{} {}",
                             st.yellow("✓ MERGED"),
                             st.dim(&format!(
@@ -3282,265 +3442,261 @@ fn cmd_repl(
                                 try_stack.len()
                             ))
                         );
-                        return (true, try_stack.len(), None);
-                    }
-                    // Depth 1 -> commit to live: restore pre-/try stack and replay for real!
-                    let saved_stack = cp.saved_stack.clone();
-                    let saved_undo_len = cp.saved_undo_len;
-                    let saved_history_len = cp.saved_history_len;
-                    let lines_to_replay = cp.trial_lines;
-
-                    current_stack = saved_stack.clone();
-                    undo_stack.truncate(saved_undo_len);
-                    history_lines.truncate(saved_history_len);
-                    let _ = send_worker(ReplCmd::SetStack(saved_stack.clone()));
-
-                    let t0 = Instant::now();
-                    let mut failed = false;
-                    for line in &lines_to_replay {
-                        match run_expr(
-                            line,
-                            &mut current_stack,
-                            &mut undo_stack,
-                            &mut history_lines,
-                            &mut try_stack,
-                            helper_ref,
-                            true,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => return (false, 0, None),
-                            Err(_) => {
-                                failed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if failed {
-                        current_stack = saved_stack.clone();
-                        undo_stack.truncate(saved_undo_len);
-                        history_lines.truncate(saved_history_len);
-                        helper_ref.set_last_line(history_lines.last().cloned());
-                        let _ = send_worker(ReplCmd::SetStack(saved_stack));
-                        eprintln!(
-                            "{} /commit failed during live replay — restored pre-/try stack",
-                            err_st.red("✗")
-                        );
-                    } else {
-                        let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
-                        print_stack_indexed(&current_stack, Some(5), st);
-                        println!(
-                            "{} {}",
-                            st.green("✓ COMMITTED"),
-                            st.dim(&format!(
-                                "· {} line(s) replayed live · {sb_label} · {elapsed:.1} ms",
-                                lines_to_replay.len()
-                            ))
-                        );
-                    }
-                    return (true, 0, None);
+                    return (true, try_stack.len(), None);
                 }
-                if cmd == "/redo" {
-                    let expr = trimmed.strip_prefix("/redo").unwrap_or("").trim();
-                    if expr.is_empty() {
-                        if let Some(last) = history_lines.last() {
-                            return (true, try_stack.len(), Some(format!("/redo {last}")));
-                        } else {
-                            println!("{}", st.dim("  (no previous Forthic line to redo)"));
-                            return (true, try_stack.len(), None);
-                        }
-                    }
-                    // Atomically restore pre-last-turn stack snapshot & drop last recorded line
-                    let min_undo_len = try_stack
-                        .last()
-                        .map(|cp| cp.saved_undo_len)
-                        .unwrap_or(0);
-                    if undo_stack.len() > min_undo_len {
-                        let prev = undo_stack.pop().unwrap();
-                        current_stack = prev.clone();
-                        history_lines.pop();
-                        if let Some(cp) = try_stack.last_mut() {
-                            cp.trial_lines.pop();
-                        }
-                        helper_ref.set_last_line(history_lines.last().cloned());
-                        let _ = send_worker(ReplCmd::SetStack(prev));
-                    }
-                    if let Ok(false) = run_expr(
-                        expr,
+                // Depth 1 -> commit to live: restore pre-/try stack and replay for real!
+                let saved_stack = cp.saved_stack.clone();
+                let saved_undo_len = cp.saved_undo_len;
+                let saved_history_len = cp.saved_history_len;
+                let lines_to_replay = cp.trial_lines;
+
+                current_stack = saved_stack.clone();
+                undo_stack.truncate(saved_undo_len);
+                history_lines.truncate(saved_history_len);
+                let _ = send_worker(ReplCmd::SetStack(saved_stack.clone()));
+
+                let t0 = Instant::now();
+                let mut failed = false;
+                for line in &lines_to_replay {
+                    match run_expr(
+                        line,
                         &mut current_stack,
                         &mut undo_stack,
                         &mut history_lines,
                         &mut try_stack,
                         helper_ref,
-                        false,
+                        true,
                     ) {
-                        return (false, try_stack.len(), None);
+                        Ok(true) => {}
+                        Ok(false) => return (false, 0, None),
+                        Err(_) => {
+                            failed = true;
+                            break;
+                        }
                     }
-                    return (true, try_stack.len(), None);
                 }
-                if cmd == "/doc" {
-                    let Some(target) = rest.first() else {
-                        eprintln!("{} usage: /doc <WORD | /cmd>", err_st.red("error:"));
-                        return (true, try_stack.len(), None);
-                    };
-                    let slash_hit = if target.starts_with('/') {
-                        get_slash_doc(target)
-                    } else if helper_ref.get_word(target).is_none() {
-                        get_slash_doc(target)
-                    } else {
-                        None
-                    };
-                    if let Some(sdoc) = slash_hit {
-                        println!("{}  {}", st.bold(sdoc.name), st.dim(sdoc.usage));
-                        for wrapped in wrap_lines(sdoc.description, 88, "  ", "  ") {
-                            println!("{wrapped}");
-                        }
-                        println!("  {} {}", st.dim("Example:"), st.cyan(sdoc.example));
-                        return (true, try_stack.len(), None);
-                    }
-                    if let Some(info) = helper_ref.get_word(target) {
-                        println!("{}  {}", st.bold(&info.name), st.dim(&info.signature));
-                        for wrapped in wrap_lines(&info.description, 88, "  ", "  ") {
-                            println!("{wrapped}");
-                        }
-                        if let Some(ref opts) = info.opts {
-                            for wrapped in wrap_lines(&format!("Options: {opts}"), 88, "  ", "    ") {
-                                println!("{}", st.dim(&wrapped));
-                            }
-                        }
-                        if !info.capabilities.is_empty() {
-                            println!(
-                                "  {} {}",
-                                st.dim("Capabilities:"),
-                                info.capabilities.join(", ")
-                            );
-                        }
-                        if !info.badges.is_empty() {
-                            println!("  {} [{}]", st.dim("Traits:"), info.badges.join("; "));
-                        }
-                        if !info.examples.is_empty() {
-                            println!("  {}", st.dim("Examples:"));
-                            for ex in &info.examples {
-                                println!("    {}", st.cyan(ex));
-                            }
-                        }
-                    } else {
-                        eprintln!(
-                            "{} '{}' is unknown or disallowed by the active policy",
-                            err_st.red("✗"),
-                            target
-                        );
-                    }
-                    return (true, try_stack.len(), None);
-                }
-                if cmd == "/save" {
-                    let Some(word_name) = rest.first() else {
-                        eprintln!("{} usage: /save <NAME> [intent...]", err_st.red("error:"));
-                        return (true, try_stack.len(), None);
-                    };
-                    if history_lines.is_empty() {
-                        eprintln!(
-                            "{} no recorded Forthic lines to save since last /clear",
-                            err_st.red("error:")
-                        );
-                        return (true, try_stack.len(), None);
-                    }
-                    let intent = if rest.len() > 1 {
-                        rest[1..].join(" ")
-                    } else {
-                        format!("Saved word {word_name}")
-                    };
-                    let req_mods =
-                        collect_required_modules_from_lines(&history_lines, &policy.modules);
-                    let header = if req_mods.is_empty() {
-                        String::new()
-                    } else {
-                        format!("# requires: {}\n", req_mods.join(", "))
-                    };
-                    let body = history_lines.join(" ");
-                    let definition = format!("{header}: {word_name} {body} ;");
-
-                    let verify_interp = build_interpreter(&repo_dir, None, &policy);
-                    let prog = match verify_interp.compile(&definition) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            eprintln!("{} compile failed: {e}", err_st.red("✗ BLOCKED"));
-                            return (true, try_stack.len(), None);
-                        }
-                    };
-                    let rep = verify(&prog, &policy);
-                    if !rep.ok {
-                        print_verify_report("forthix /save", &rep);
-                        return (true, try_stack.len(), None);
-                    }
-                    let vocabs: BTreeSet<String> = rep.requires.iter().cloned().collect();
-                    match CrystallizeStore::open(&store_path)
-                        .and_then(|s| s.save(&intent, &vocabs, &definition, &rep.capabilities))
-                    {
-                        Ok(id) => {
-                            let _ = send_worker(ReplCmd::DefineSaved(definition));
-                            let caps: Vec<String> =
-                                rep.capabilities.iter().map(format_capability).collect();
-                            helper_ref.add_custom_word(
-                                (*word_name).to_string(),
-                                "( ... -- ... )",
-                                format!("Saved word: {intent}"),
-                                caps,
-                            );
-                            println!(
-                                "{} Saved {} (id={id}) to {}",
-                                st.green("✓"),
-                                st.bold(word_name),
-                                st.dim(&store_path.display().to_string())
-                            );
-                        }
-                        Err(e) => {
-                            eprintln!("{} failed saving word: {e}", err_st.red("error:"));
-                        }
-                    }
-                    return (true, try_stack.len(), None);
-                }
-
-                // `/<n>` (e.g. `/0`, `/1`) or `/show <n>`
-                let zoom_idx: Option<usize> = if cmd == "/show" {
-                    rest.first().and_then(|s| s.parse::<usize>().ok())
+                if failed {
+                    current_stack = saved_stack.clone();
+                    undo_stack.truncate(saved_undo_len);
+                    history_lines.truncate(saved_history_len);
+                    helper_ref.set_last_line(history_lines.last().cloned());
+                    let _ = send_worker(ReplCmd::SetStack(saved_stack));
+                    eprintln!(
+                        "{} /commit failed during live replay — restored pre-/try stack",
+                        err_st.red("✗")
+                    );
                 } else {
-                    cmd.strip_prefix('/').and_then(|s| s.parse::<usize>().ok())
-                };
-                if let Some(idx) = zoom_idx {
-                    if idx < current_stack.len() {
-                        let val = &current_stack[current_stack.len() - 1 - idx];
-                        println!("{}", format_human_result(val, st));
+                    let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+                    print_stack_indexed(&current_stack, Some(5), st);
+                    println!(
+                        "{} {}",
+                        st.green("✓ COMMITTED"),
+                        st.dim(&format!(
+                            "· {} line(s) replayed live · {sb_label} · {elapsed:.1} ms",
+                            lines_to_replay.len()
+                        ))
+                    );
+                }
+                return (true, 0, None);
+            }
+            if cmd == "/redo" {
+                let expr = trimmed.strip_prefix("/redo").unwrap_or("").trim();
+                if expr.is_empty() {
+                    if let Some(last) = history_lines.last() {
+                        return (true, try_stack.len(), Some(format!("/redo {last}")));
                     } else {
-                        eprintln!(
-                            "{} stack index [{idx}] out of range (depth: {})",
-                            err_st.red("error:"),
-                            current_stack.len()
-                        );
+                        println!("{}", st.dim("  (no previous Forthic line to redo)"));
+                        return (true, try_stack.len(), None);
                     }
+                }
+                // Atomically restore pre-last-turn stack snapshot & drop last recorded line
+                let min_undo_len = try_stack.last().map(|cp| cp.saved_undo_len).unwrap_or(0);
+                if undo_stack.len() > min_undo_len {
+                    let prev = undo_stack.pop().unwrap();
+                    current_stack = prev.clone();
+                    history_lines.pop();
+                    if let Some(cp) = try_stack.last_mut() {
+                        cp.trial_lines.pop();
+                    }
+                    helper_ref.set_last_line(history_lines.last().cloned());
+                    let _ = send_worker(ReplCmd::SetStack(prev));
+                }
+                if let Ok(false) = run_expr(
+                    expr,
+                    &mut current_stack,
+                    &mut undo_stack,
+                    &mut history_lines,
+                    &mut try_stack,
+                    helper_ref,
+                    false,
+                ) {
+                    return (false, try_stack.len(), None);
+                }
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/doc" {
+                let Some(target) = rest.first() else {
+                    eprintln!("{} usage: /doc <WORD | /cmd>", err_st.red("error:"));
+                    return (true, try_stack.len(), None);
+                };
+                let slash_hit = if target.starts_with('/') || helper_ref.get_word(target).is_none()
+                {
+                    get_slash_doc(target)
+                } else {
+                    None
+                };
+                if let Some(sdoc) = slash_hit {
+                    println!("{}  {}", st.bold(sdoc.name), st.dim(sdoc.usage));
+                    for wrapped in wrap_lines(sdoc.description, 88, "  ", "  ") {
+                        println!("{wrapped}");
+                    }
+                    println!("  {} {}", st.dim("Example:"), st.cyan(sdoc.example));
                     return (true, try_stack.len(), None);
                 }
+                if let Some(info) = helper_ref.get_word(target) {
+                    println!("{}  {}", st.bold(&info.name), st.dim(&info.signature));
+                    for wrapped in wrap_lines(&info.description, 88, "  ", "  ") {
+                        println!("{wrapped}");
+                    }
+                    if let Some(ref opts) = info.opts {
+                        for wrapped in wrap_lines(&format!("Options: {opts}"), 88, "  ", "    ") {
+                            println!("{}", st.dim(&wrapped));
+                        }
+                    }
+                    if !info.capabilities.is_empty() {
+                        println!(
+                            "  {} {}",
+                            st.dim("Capabilities:"),
+                            info.capabilities.join(", ")
+                        );
+                    }
+                    if !info.badges.is_empty() {
+                        println!("  {} [{}]", st.dim("Traits:"), info.badges.join("; "));
+                    }
+                    if !info.examples.is_empty() {
+                        println!("  {}", st.dim("Examples:"));
+                        for ex in &info.examples {
+                            println!("    {}", st.cyan(ex));
+                        }
+                    }
+                } else {
+                    eprintln!(
+                        "{} '{}' is unknown or disallowed by the active policy",
+                        err_st.red("✗"),
+                        target
+                    );
+                }
+                return (true, try_stack.len(), None);
+            }
+            if cmd == "/save" {
+                let Some(word_name) = rest.first() else {
+                    eprintln!("{} usage: /save <NAME> [intent...]", err_st.red("error:"));
+                    return (true, try_stack.len(), None);
+                };
+                if history_lines.is_empty() {
+                    eprintln!(
+                        "{} no recorded Forthic lines to save since last /clear",
+                        err_st.red("error:")
+                    );
+                    return (true, try_stack.len(), None);
+                }
+                let intent = if rest.len() > 1 {
+                    rest[1..].join(" ")
+                } else {
+                    format!("Saved word {word_name}")
+                };
+                let req_mods = collect_required_modules_from_lines(&history_lines, &policy.modules);
+                let header = if req_mods.is_empty() {
+                    String::new()
+                } else {
+                    format!("# requires: {}\n", req_mods.join(", "))
+                };
+                let body = history_lines.join(" ");
+                let definition = format!("{header}: {word_name} {body} ;");
 
-                eprintln!(
-                    "{} unknown command '{}' (try /help)",
-                    err_st.red("error:"),
-                    cmd
-                );
+                let mut verify_interp = build_interpreter(&repo_dir, None, &policy);
+                let _ = preload_saved_words(&mut verify_interp, &policy, Some(&store_path));
+                let prog = match verify_interp.compile(&definition) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("{} compile failed: {e}", err_st.red("✗ BLOCKED"));
+                        return (true, try_stack.len(), None);
+                    }
+                };
+                let rep = verify(&prog, &policy);
+                if !rep.ok {
+                    print_verify_report("forthix /save", &rep);
+                    return (true, try_stack.len(), None);
+                }
+                let vocabs: BTreeSet<String> = rep.requires.iter().cloned().collect();
+                match WordStore::open(&store_path)
+                    .and_then(|s| s.save(&intent, &vocabs, &definition, &rep.capabilities))
+                {
+                    Ok(id) => {
+                        let _ = send_worker(ReplCmd::DefineSaved(definition));
+                        let caps: Vec<String> =
+                            rep.capabilities.iter().map(format_capability).collect();
+                        helper_ref.add_custom_word(
+                            (*word_name).to_string(),
+                            "( ... -- ... )",
+                            format!("Saved word: {intent}"),
+                            caps,
+                        );
+                        println!(
+                            "{} Saved {} (id={id}) to {}",
+                            st.green("✓"),
+                            st.bold(word_name),
+                            st.dim(&store_path.display().to_string())
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("{} failed saving word: {e}", err_st.red("error:"));
+                    }
+                }
                 return (true, try_stack.len(), None);
             }
 
-            if let Ok(false) = run_expr(
-                trimmed,
-                &mut current_stack,
-                &mut undo_stack,
-                &mut history_lines,
-                &mut try_stack,
-                helper_ref,
-                false,
-            ) {
-                return (false, try_stack.len(), None);
+            // `/<n>` (e.g. `/0`, `/1`) or `/show <n>`
+            let zoom_idx: Option<usize> = if cmd == "/show" {
+                rest.first().and_then(|s| s.parse::<usize>().ok())
+            } else {
+                cmd.strip_prefix('/').and_then(|s| s.parse::<usize>().ok())
+            };
+            if let Some(idx) = zoom_idx {
+                if idx < current_stack.len() {
+                    let val = &current_stack[current_stack.len() - 1 - idx];
+                    println!("{}", format_human_result(val, st));
+                } else {
+                    eprintln!(
+                        "{} stack index [{idx}] out of range (depth: {})",
+                        err_st.red("error:"),
+                        current_stack.len()
+                    );
+                }
+                return (true, try_stack.len(), None);
             }
-            (true, try_stack.len(), None)
-        };
+
+            eprintln!(
+                "{} unknown command '{}' (try /help)",
+                err_st.red("error:"),
+                cmd
+            );
+            return (true, try_stack.len(), None);
+        }
+
+        if let Ok(false) = run_expr(
+            trimmed,
+            &mut current_stack,
+            &mut undo_stack,
+            &mut history_lines,
+            &mut try_stack,
+            helper_ref,
+            false,
+        ) {
+            return (false, try_stack.len(), None);
+        }
+        (true, try_stack.len(), None)
+    };
 
     if io::stdin().is_terminal() {
         let rl_cfg = Config::builder()
@@ -3549,7 +3705,10 @@ fn cmd_repl(
         let mut rl = match Editor::<ReplHelper, DefaultHistory>::with_config(rl_cfg) {
             Ok(ed) => ed,
             Err(e) => {
-                eprintln!("{} failed initializing line editor: {e}", err_st.red("error:"));
+                eprintln!(
+                    "{} failed initializing line editor: {e}",
+                    err_st.red("error:")
+                );
                 let _ = send_worker(ReplCmd::Quit);
                 let _ = worker_handle.join();
                 return ExitCode::from(1);

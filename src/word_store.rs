@@ -1,11 +1,11 @@
-//! Local SQLite FTS5 crystallization store for verified Forthic pipelines.
+//! Local SQLite FTS5 word store for verified Forthic words and workflows.
 //!
 //! Stores verified `(intent, active_vocabularies, forthic_pipeline, verified_caps,
 //! created_at, hits)` records in an embedded SQLite database with an FTS5 index
 //! on `intent` (BM25 ranking + Porter stemming).
 //!
-//! On repeat runs, [`CrystallizeStore::lookup`] returns the highest-ranked
-//! verified pipeline whose `active_vocabularies` are a **strict subset** of the
+//! On repeat runs, [`WordStore::lookup`] returns the highest-ranked verified
+//! word/workflow whose `active_vocabularies` are a **strict subset** of the
 //! caller's currently allowed vocabularies—enabling **0-token repeat runs**
 //! without ever suggesting forbidden words.
 
@@ -17,22 +17,22 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use thiserror::Error;
 
-/// Error returned by [`CrystallizeStore`] operations.
+/// Error returned by [`WordStore`] operations.
 #[derive(Debug, Error)]
-pub enum CrystallizeError {
+pub enum WordStoreError {
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
     #[error("serialization error: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("crystallized pipeline id {0} not found")]
+    #[error("saved word id {0} not found")]
     NotFound(i64),
 }
 
-/// A verified, crystallized Forthic pipeline persisted in SQLite.
+/// A verified, saved Forthic word or workflow persisted in SQLite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CrystallizedEntry {
+pub struct SavedWordEntry {
     pub id: i64,
     pub intent: String,
     pub active_vocabularies: BTreeSet<String>,
@@ -42,14 +42,14 @@ pub struct CrystallizedEntry {
     pub hits: u64,
 }
 
-/// Local SQLite FTS5 store for crystallized Forthic pipelines.
-pub struct CrystallizeStore {
+/// Local SQLite FTS5 store for verified Forthic words and workflows.
+pub struct WordStore {
     conn: Connection,
 }
 
-impl CrystallizeStore {
-    /// Open (or create) a persistent SQLite crystallization store at `path`.
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, CrystallizeError> {
+impl WordStore {
+    /// Open (or create) a persistent SQLite word store at `path`.
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, WordStoreError> {
         if let Some(parent) = path.as_ref().parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 let _ = std::fs::create_dir_all(parent);
@@ -61,18 +61,18 @@ impl CrystallizeStore {
         Ok(store)
     }
 
-    /// Open an ephemeral in-memory SQLite crystallization store (ideal for tests).
-    pub fn open_in_memory() -> Result<Self, CrystallizeError> {
+    /// Open an ephemeral in-memory SQLite word store (ideal for tests).
+    pub fn open_in_memory() -> Result<Self, WordStoreError> {
         let conn = Connection::open_in_memory()?;
         let store = Self { conn };
         store.init_schema()?;
         Ok(store)
     }
 
-    fn init_schema(&self) -> Result<(), CrystallizeError> {
+    fn init_schema(&self) -> Result<(), WordStoreError> {
         self.conn.execute_batch(
             r#"
-            CREATE TABLE IF NOT EXISTS crystallized_pipelines (
+            CREATE TABLE IF NOT EXISTS saved_words (
                 id                  INTEGER PRIMARY KEY AUTOINCREMENT,
                 intent              TEXT NOT NULL,
                 active_vocabularies TEXT NOT NULL,
@@ -83,38 +83,57 @@ impl CrystallizeStore {
                 UNIQUE(intent, active_vocabularies, forthic_pipeline)
             );
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS crystallized_pipelines_fts USING fts5(
+            CREATE VIRTUAL TABLE IF NOT EXISTS saved_words_fts USING fts5(
                 intent,
-                content='crystallized_pipelines',
+                content='saved_words',
                 content_rowid='id',
                 tokenize='porter unicode61'
             );
 
-            CREATE TRIGGER IF NOT EXISTS crystallized_pipelines_ai
-            AFTER INSERT ON crystallized_pipelines BEGIN
-                INSERT INTO crystallized_pipelines_fts(rowid, intent)
+            CREATE TRIGGER IF NOT EXISTS saved_words_ai
+            AFTER INSERT ON saved_words BEGIN
+                INSERT INTO saved_words_fts(rowid, intent)
                 VALUES (new.id, new.intent);
             END;
 
-            CREATE TRIGGER IF NOT EXISTS crystallized_pipelines_ad
-            AFTER DELETE ON crystallized_pipelines BEGIN
-                INSERT INTO crystallized_pipelines_fts(crystallized_pipelines_fts, rowid, intent)
+            CREATE TRIGGER IF NOT EXISTS saved_words_ad
+            AFTER DELETE ON saved_words BEGIN
+                INSERT INTO saved_words_fts(saved_words_fts, rowid, intent)
                 VALUES ('delete', old.id, old.intent);
             END;
 
-            CREATE TRIGGER IF NOT EXISTS crystallized_pipelines_au
-            AFTER UPDATE ON crystallized_pipelines BEGIN
-                INSERT INTO crystallized_pipelines_fts(crystallized_pipelines_fts, rowid, intent)
+            CREATE TRIGGER IF NOT EXISTS saved_words_au
+            AFTER UPDATE ON saved_words BEGIN
+                INSERT INTO saved_words_fts(saved_words_fts, rowid, intent)
                 VALUES ('delete', old.id, old.intent);
-                INSERT INTO crystallized_pipelines_fts(rowid, intent)
+                INSERT INTO saved_words_fts(rowid, intent)
                 VALUES (new.id, new.intent);
             END;
             "#,
         )?;
+
+        // Seamlessly migrate any legacy `crystallized_pipelines` rows from older DBs.
+        let has_legacy: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='crystallized_pipelines'",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_legacy > 0 {
+            self.conn.execute_batch(
+                r#"
+                INSERT OR IGNORE INTO saved_words
+                    (intent, active_vocabularies, forthic_pipeline, verified_caps, created_at, hits)
+                SELECT intent, active_vocabularies, forthic_pipeline, verified_caps, created_at, hits
+                FROM crystallized_pipelines
+                ORDER BY id ASC;
+                "#,
+            )?;
+        }
+
         Ok(())
     }
 
-    /// Save a newly verified Forthic pipeline (or bump `hits` if the exact
+    /// Save a newly verified Forthic word or workflow (or bump `hits` if the exact
     /// `(intent, active_vocabularies, forthic_pipeline)` triple already exists).
     ///
     /// Returns the row `id`.
@@ -124,14 +143,14 @@ impl CrystallizeStore {
         active_vocabularies: &BTreeSet<String>,
         forthic_pipeline: &str,
         verified_caps: &CapabilitySet,
-    ) -> Result<i64, CrystallizeError> {
+    ) -> Result<i64, WordStoreError> {
         let vocabs_json = serde_json::to_string(active_vocabularies)?;
         let caps_json = serde_json::to_string(verified_caps)?;
         let created_at = Utc::now().to_rfc3339();
 
         let id: i64 = self.conn.query_row(
             r#"
-            INSERT INTO crystallized_pipelines
+            INSERT INTO saved_words
                 (intent, active_vocabularies, forthic_pipeline, verified_caps, created_at, hits)
             VALUES (?1, ?2, ?3, ?4, ?5, 1)
             ON CONFLICT(intent, active_vocabularies, forthic_pipeline)
@@ -147,7 +166,7 @@ impl CrystallizeStore {
         Ok(id)
     }
 
-    /// Look up crystallized pipelines matching `intent_query` via SQLite FTS5 BM25,
+    /// Look up saved words/workflows matching `intent_query` via SQLite FTS5 BM25,
     /// **strictly filtered** so only entries whose `active_vocabularies` are a
     /// subset of `allowed_vocabularies` are returned.
     ///
@@ -158,7 +177,7 @@ impl CrystallizeStore {
         intent_query: &str,
         allowed_vocabularies: &BTreeSet<String>,
         limit: usize,
-    ) -> Result<Vec<CrystallizedEntry>, CrystallizeError> {
+    ) -> Result<Vec<SavedWordEntry>, WordStoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -176,10 +195,10 @@ impl CrystallizeStore {
                 p.verified_caps,
                 p.created_at,
                 p.hits
-            FROM crystallized_pipelines_fts f
-            JOIN crystallized_pipelines p ON p.id = f.rowid
-            WHERE crystallized_pipelines_fts MATCH ?1
-            ORDER BY bm25(crystallized_pipelines_fts) ASC, p.hits DESC, p.id DESC
+            FROM saved_words_fts f
+            JOIN saved_words p ON p.id = f.rowid
+            WHERE saved_words_fts MATCH ?1
+            ORDER BY bm25(saved_words_fts) ASC, p.hits DESC, p.id DESC
             "#,
         )?;
 
@@ -206,7 +225,7 @@ impl CrystallizeStore {
             }
 
             let verified_caps: CapabilitySet = serde_json::from_str(&caps_json)?;
-            results.push(CrystallizedEntry {
+            results.push(SavedWordEntry {
                 id,
                 intent,
                 active_vocabularies: entry_vocabs,
@@ -229,7 +248,7 @@ impl CrystallizeStore {
     pub fn list_allowed(
         &self,
         allowed_vocabularies: &BTreeSet<String>,
-    ) -> Result<Vec<CrystallizedEntry>, CrystallizeError> {
+    ) -> Result<Vec<SavedWordEntry>, WordStoreError> {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT
@@ -240,7 +259,7 @@ impl CrystallizeStore {
                 verified_caps,
                 created_at,
                 hits
-            FROM crystallized_pipelines
+            FROM saved_words
             ORDER BY hits DESC, id DESC
             "#,
         )?;
@@ -252,7 +271,15 @@ impl CrystallizeStore {
             let caps_raw: String = row.get(4)?;
             let created_at: String = row.get(5)?;
             let hits: i64 = row.get(6)?;
-            Ok((id, intent, vocabs_raw, forthic_pipeline, caps_raw, created_at, hits))
+            Ok((
+                id,
+                intent,
+                vocabs_raw,
+                forthic_pipeline,
+                caps_raw,
+                created_at,
+                hits,
+            ))
         })?;
 
         let mut results = Vec::new();
@@ -263,7 +290,7 @@ impl CrystallizeStore {
                 continue;
             }
             let verified_caps: CapabilitySet = serde_json::from_str(&caps_raw)?;
-            results.push(CrystallizedEntry {
+            results.push(SavedWordEntry {
                 id,
                 intent,
                 active_vocabularies,
@@ -276,30 +303,30 @@ impl CrystallizeStore {
         Ok(results)
     }
 
-    /// Increment the usage hit counter for crystallized pipeline `id` and return
+    /// Increment the usage hit counter for saved word `id` and return
     /// the updated hit count.
-    pub fn record_hit(&self, id: i64) -> Result<u64, CrystallizeError> {
+    pub fn record_hit(&self, id: i64) -> Result<u64, WordStoreError> {
         let updated = self.conn.execute(
-            "UPDATE crystallized_pipelines SET hits = hits + 1 WHERE id = ?1",
+            "UPDATE saved_words SET hits = hits + 1 WHERE id = ?1",
             params![id],
         )?;
         if updated == 0 {
-            return Err(CrystallizeError::NotFound(id));
+            return Err(WordStoreError::NotFound(id));
         }
         let hits: i64 = self.conn.query_row(
-            "SELECT hits FROM crystallized_pipelines WHERE id = ?1",
+            "SELECT hits FROM saved_words WHERE id = ?1",
             params![id],
             |row| row.get(0),
         )?;
         Ok(hits.max(0) as u64)
     }
 
-    /// Fetch a single crystallized entry by `id`.
-    pub fn get(&self, id: i64) -> Result<Option<CrystallizedEntry>, CrystallizeError> {
+    /// Fetch a single saved word entry by `id`.
+    pub fn get(&self, id: i64) -> Result<Option<SavedWordEntry>, WordStoreError> {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT id, intent, active_vocabularies, forthic_pipeline, verified_caps, created_at, hits
-            FROM crystallized_pipelines
+            FROM saved_words
             WHERE id = ?1
             "#,
         )?;
@@ -308,7 +335,7 @@ impl CrystallizeStore {
             let vocabs_json: String = row.get(2)?;
             let caps_json: String = row.get(4)?;
             let hits: i64 = row.get(6)?;
-            Ok(Some(CrystallizedEntry {
+            Ok(Some(SavedWordEntry {
                 id: row.get(0)?,
                 intent: row.get(1)?,
                 active_vocabularies: serde_json::from_str(&vocabs_json)?,
@@ -367,7 +394,10 @@ mod tests {
     fn test_build_fts5_query_sanitizes_punctuation_and_keywords() {
         assert_eq!(
             build_fts5_query("Draft release notes & NOT open-risks!"),
-            Some("\"draft\" OR \"release\" OR \"notes\" OR \"not\" OR \"open\" OR \"risks\"".to_string())
+            Some(
+                "\"draft\" OR \"release\" OR \"notes\" OR \"not\" OR \"open\" OR \"risks\""
+                    .to_string()
+            )
         );
         assert_eq!(build_fts5_query("   !!!   "), None);
     }

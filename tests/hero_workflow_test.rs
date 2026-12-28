@@ -8,6 +8,7 @@
 //! 2. `dry_run` preview mode (skips disk write & records planned LLM + write in `TraceEvent`)
 //! 3. `ExecLimits.max_llm_calls` enforcement on `llm.ASK`
 //! 4. V2 lethal-trifecta pre-flight rejection with real `github.ISSUES` (`untrusted:input`)
+#![allow(clippy::result_large_err)]
 
 use forthic::module::{InterpreterContext, ModuleWord};
 use forthic::modules::host::{
@@ -21,7 +22,7 @@ use forthic::policy::{
 use forthic::verify::{verify, Policy, VerifyViolation};
 use forthic::{ForthicError, Interpreter, Module};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -108,7 +109,10 @@ fn build_hero_interpreter(repo: &PathBuf, fixture: &PathBuf) -> Interpreter {
         .register_host_module(git_module(GitHostConfig::new(repo)), "git")
         .unwrap();
     interp
-        .register_host_module(github_module(GithubHostConfig::from_fixture(fixture)), "github")
+        .register_host_module(
+            github_module(GithubHostConfig::from_fixture(fixture)),
+            "github",
+        )
         .unwrap();
     interp
         .register_host_module(fs_module(FsHostConfig::new(repo)), "fs")
@@ -119,11 +123,11 @@ fn build_hero_interpreter(repo: &PathBuf, fixture: &PathBuf) -> Interpreter {
     interp
 }
 
-fn build_hero_policy(repo: &PathBuf) -> Policy {
+fn build_hero_policy(repo: &Path) -> Policy {
     Policy::new()
         .with_modules(["git", "github", "fs", "llm"])
         .with_capabilities([
-            Capability::FsRead(repo.clone()),
+            Capability::FsRead(repo.to_path_buf()),
             Capability::FsWrite(repo.join("reports")),
             Capability::Net("api.github.com".to_string()),
             Capability::LlmAsk,
@@ -150,7 +154,11 @@ fn test_hero_workflow_normal_and_dry_run_end_to_end() {
         "Hero Workflow must verify cleanly, got: {:?}",
         report.violations
     );
-    assert!(report.summary.starts_with("VERIFIED:"), "{}", report.summary);
+    assert!(
+        report.summary.starts_with("VERIFIED:"),
+        "{}",
+        report.summary
+    );
     assert!(report.tags.contains("untrusted:input"));
     assert!(report.tags.contains("pure:no-tools"));
 
@@ -173,10 +181,7 @@ fn test_hero_workflow_normal_and_dry_run_end_to_end() {
     assert!(events.iter().any(|e| {
         e.word == "fs.WRITE"
             && e.dry_run
-            && e.detail
-                .as_deref()
-                .unwrap_or("")
-                .contains("planned write:")
+            && e.detail.as_deref().unwrap_or("").contains("planned write:")
     }));
 
     // --- 2. Normal execution (V1) ---
@@ -187,8 +192,14 @@ fn test_hero_workflow_normal_and_dry_run_end_to_end() {
 
     let brief = fs::read_to_string(&out_file).expect("release-brief.md must exist");
     assert!(brief.contains("Draft release notes & highlight open risks"));
-    assert!(brief.contains("verify"), "expected joined 'verify' group: {brief}");
-    assert!(brief.contains("sandbox"), "expected joined 'sandbox' group: {brief}");
+    assert!(
+        brief.contains("verify"),
+        "expected joined 'verify' group: {brief}"
+    );
+    assert!(
+        brief.contains("sandbox"),
+        "expected joined 'sandbox' group: {brief}"
+    );
     assert!(
         !brief.contains("Closed issue should be filtered out"),
         "closed issue must be filtered by state=open"
@@ -246,7 +257,10 @@ fn test_v2_lethal_trifecta_rejected_with_real_github_module() {
     let program = interp.compile(attack).unwrap();
     let report = verify(&program, &policy);
 
-    assert!(!report.ok, "V2 attack with real github.ISSUES must be blocked");
+    assert!(
+        !report.ok,
+        "V2 attack with real github.ISSUES must be blocked"
+    );
     assert!(report
         .violations
         .iter()

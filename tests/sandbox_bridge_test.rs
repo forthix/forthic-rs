@@ -4,6 +4,7 @@
 //!   `Interpreter::compile` -> `verify(&program, &policy)` -> `enforce_capabilities(&report.capabilities)`
 //!   -> kernel-confined execution on a dedicated OS thread.
 #![cfg(target_os = "linux")]
+#![allow(clippy::result_large_err)]
 
 use forthic::module::{InterpreterContext, ModuleWord};
 use forthic::policy::{Capability, CapabilitySet, StackEffect, StackType, WordProperties};
@@ -163,4 +164,46 @@ fn verify_to_landlock_allows_verified_paths_and_blocks_canary_with_eacces() {
         written.expect("report file must have been written by sandboxed pipeline"),
         "# Release v1.0\nAll systems green."
     );
+}
+
+#[test]
+fn fs_write_allows_writing_but_blocks_remove_file_with_eacces() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!(
+        "forthic-sandbox-write-nodel-{}-{}",
+        std::process::id(),
+        nonce
+    ));
+    let reports_dir = base.join("reports");
+    fs::create_dir_all(&reports_dir).expect("create reports dir");
+    let target_file = reports_dir.join("note.txt");
+
+    let reports_thread = reports_dir.clone();
+    let target_thread = target_file.clone();
+
+    let handle = std::thread::spawn(move || {
+        let mut caps = CapabilitySet::empty();
+        caps.insert(Capability::FsWrite(reports_thread));
+        let status = enforce_capabilities(&caps).expect("enforce_capabilities must succeed");
+        assert_eq!(status, SandboxStatus::FullyEnforced);
+
+        // Writing a new file inside the FsWrite directory must succeed.
+        fs::write(&target_thread, "created under FsWrite").expect("FsWrite must allow writing");
+
+        // Removing that file must fail with EACCES because FsWrite masks out RemoveFile/RemoveDir.
+        let rm_err = fs::remove_file(&target_thread)
+            .expect_err("FsWrite must NOT grant kernel file deletion");
+        assert_eq!(
+            rm_err.kind(),
+            ErrorKind::PermissionDenied,
+            "expected PermissionDenied (EACCES) on remove_file under FsWrite, got: {rm_err:?}"
+        );
+    });
+
+    let result = handle.join();
+    let _ = fs::remove_dir_all(&base);
+    result.expect("sandbox write-no-delete worker panicked");
 }

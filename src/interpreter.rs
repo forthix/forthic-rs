@@ -175,9 +175,9 @@ impl CompiledProgram {
     /// Functorial union of capabilities across all top-level words (and any
     /// nested static `( ... )` blocks or referenced definitions).
     pub fn capabilities(&self) -> CapabilitySet {
-        self.words
-            .iter()
-            .fold(CapabilitySet::empty(), |acc, w| acc.union(&w.capabilities()))
+        self.words.iter().fold(CapabilitySet::empty(), |acc, w| {
+            acc.union(&w.capabilities())
+        })
     }
 
     /// Functorial composition of algebraic properties and policy tags across
@@ -536,8 +536,10 @@ pub struct Interpreter {
     lexical_frames: Vec<IndexMap<String, ForthicValue>>,
 
     /// Stack of in-progress `( ... )` blocks during `run()` tokenization.
-    block_stack: Vec<(Vec<Arc<dyn Word>>, Vec<Option<CodeLocation>>, CodeLocation)>,
+    block_stack: Vec<BlockFrame>,
 }
+
+type BlockFrame = (Vec<Arc<dyn Word>>, Vec<Option<CodeLocation>>, CodeLocation);
 
 impl Interpreter {
     /// Create a new interpreter with the specified timezone
@@ -1277,16 +1279,11 @@ impl Interpreter {
         let mut top_locations: Vec<Option<CodeLocation>> = Vec::new();
 
         let mut cur_def: Option<DefinitionWord> = None;
-        let mut block_stack: Vec<(Vec<Arc<dyn Word>>, Vec<Option<CodeLocation>>, CodeLocation)> =
-            Vec::new();
+        let mut block_stack: Vec<BlockFrame> = Vec::new();
 
         let emit = |word: Arc<dyn Word>,
                     loc: Option<CodeLocation>,
-                    block_stack: &mut Vec<(
-                        Vec<Arc<dyn Word>>,
-                        Vec<Option<CodeLocation>>,
-                        CodeLocation,
-                    )>,
+                    block_stack: &mut Vec<BlockFrame>,
                     cur_def: &mut Option<DefinitionWord>,
                     top_words: &mut Vec<Arc<dyn Word>>,
                     top_locations: &mut Vec<Option<CodeLocation>>| {
@@ -1460,8 +1457,10 @@ impl Interpreter {
                     let word = if let Some(local) = local_defs.get(&token.string) {
                         local.clone()
                     } else {
-                        self.find_word(&token.string)
-                            .map_err(|e| e.with_location(Some(token.location.clone())).with_forthic(code))?
+                        self.find_word(&token.string).map_err(|e| {
+                            e.with_location(Some(token.location.clone()))
+                                .with_forthic(code)
+                        })?
                     };
                     emit(
                         word,
