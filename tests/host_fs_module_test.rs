@@ -75,7 +75,11 @@ fn test_fs_ls_and_recent() {
     let pdf_arr = as_arr(&pdfs);
     assert_eq!(pdf_arr.len(), 2);
     assert_eq!(
-        as_rec(&pdf_arr[0]).get("name").unwrap().as_string().unwrap(),
+        as_rec(&pdf_arr[0])
+            .get("name")
+            .unwrap()
+            .as_string()
+            .unwrap(),
         "doc2.pdf"
     );
 
@@ -104,7 +108,11 @@ fn test_fs_read_lines_and_grep() {
     fs::create_dir_all(root.join(".git")).unwrap();
     fs::write(root.join(".git/config"), "TODO: should be skipped").unwrap();
     fs::write(root.join("binary.bin"), b"TODO\x00binary").unwrap();
-    fs::write(root.join("notes.txt"), "line1\nline2 TODO\nline3\nline4 TODO\nline5").unwrap();
+    fs::write(
+        root.join("notes.txt"),
+        "line1\nline2 TODO\nline3\nline4 TODO\nline5",
+    )
+    .unwrap();
 
     let mut interp = interp_with_fs(FsHostConfig::new(&root));
 
@@ -125,9 +133,15 @@ fn test_fs_read_lines_and_grep() {
     let arr = as_arr(&matches);
     assert_eq!(arr.len(), 2);
     let m0 = as_rec(&arr[0]);
-    assert_eq!(m0.get("path"), Some(&ForthicValue::String("notes.txt".to_string())));
+    assert_eq!(
+        m0.get("path"),
+        Some(&ForthicValue::String("notes.txt".to_string()))
+    );
     assert_eq!(m0.get("line"), Some(&ForthicValue::Int(2)));
-    assert_eq!(m0.get("text"), Some(&ForthicValue::String("line2 TODO".to_string())));
+    assert_eq!(
+        m0.get("text"),
+        Some(&ForthicValue::String("line2 TODO".to_string()))
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -184,10 +198,11 @@ fn test_fs_write_append_and_patch() {
         fs::read_to_string(root.join("reports/log.md")).unwrap(),
         "hello\nforthix"
     );
-    assert!(trace
-        .events()
-        .iter()
-        .any(|e| e.detail.as_deref().unwrap_or("").contains("planned patch")));
+    assert!(trace.events().iter().any(|e| e
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("planned patch")));
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -265,7 +280,11 @@ fs_delete = ["{}"]
             )
             .unwrap();
         let rep = verify(&prog, &delete_policy);
-        assert!(rep.ok, "expected fs.RM under fs_delete to verify: {:?}", rep.violations);
+        assert!(
+            rep.ok,
+            "expected fs.RM under fs_delete to verify: {:?}",
+            rep.violations
+        );
 
         let _status = enforce_capabilities(&rep.capabilities).expect("enforce landlock");
         interp.execute_compiled(&prog).expect("execute fs.RM");

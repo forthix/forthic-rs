@@ -201,7 +201,9 @@ impl MathModule {
         });
     }
 
-    fn pop_options(context: &mut dyn InterpreterContext) -> Option<crate::word_options::WordOptions> {
+    fn pop_options(
+        context: &mut dyn InterpreterContext,
+    ) -> Option<crate::word_options::WordOptions> {
         if matches!(context.stack_peek(), Some(ForthicValue::WordOptions(_))) {
             if let Ok(ForthicValue::WordOptions(opts)) = context.stack_pop() {
                 return Some(opts);
@@ -217,7 +219,9 @@ impl MathModule {
     ) -> Result<ForthicValue, ForthicError> {
         match by {
             ForthicValue::String(field) | ForthicValue::DotSymbol(field) => match item {
-                ForthicValue::Record(rec) => Ok(rec.get(field).cloned().unwrap_or(ForthicValue::Null)),
+                ForthicValue::Record(rec) => {
+                    Ok(rec.get(field).cloned().unwrap_or(ForthicValue::Null))
+                }
                 _ => Ok(ForthicValue::Null),
             },
             ForthicValue::Block(block) => {

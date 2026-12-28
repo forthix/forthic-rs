@@ -55,7 +55,9 @@ impl StringModule {
         });
     }
 
-    fn pop_options(context: &mut dyn InterpreterContext) -> Option<crate::word_options::WordOptions> {
+    fn pop_options(
+        context: &mut dyn InterpreterContext,
+    ) -> Option<crate::word_options::WordOptions> {
         if matches!(context.stack_peek(), Some(ForthicValue::WordOptions(_))) {
             if let Ok(ForthicValue::WordOptions(opts)) = context.stack_pop() {
                 return Some(opts);
@@ -91,7 +93,8 @@ impl StringModule {
                 _ => {
                     return Err(ForthicError::InvalidOperation {
                         forthic: String::new(),
-                        message: "TO-STRING .digits must be an integer between 0 and 100".to_string(),
+                        message: "TO-STRING .digits must be an integer between 0 and 100"
+                            .to_string(),
                         location: None,
                         cause: None,
                     });

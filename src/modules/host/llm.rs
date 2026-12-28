@@ -133,9 +133,8 @@ impl CliSubprocessBackend {
 
 impl LlmBackend for CliSubprocessBackend {
     fn complete(&self, data_json: &str, prompt: &str) -> Result<String, String> {
-        let full_prompt = format!(
-            "{UNTRUSTED_DATA_SYSTEM_PROMPT}\n\n{prompt}\n\nDATA (JSON):\n{data_json}\n"
-        );
+        let full_prompt =
+            format!("{UNTRUSTED_DATA_SYSTEM_PROMPT}\n\n{prompt}\n\nDATA (JSON):\n{data_json}\n");
         let mut child = Command::new("sh")
             .arg("-c")
             .arg(&self.command)
@@ -220,7 +219,10 @@ pub fn parse_sampling_rpc_response(resp: &JsonValue) -> Result<String, String> {
             .unwrap_or("unknown sampling error");
         return Err(format!("MCP sampling error: {msg}"));
     }
-    if let Some(text) = resp.pointer("/result/content/text").and_then(JsonValue::as_str) {
+    if let Some(text) = resp
+        .pointer("/result/content/text")
+        .and_then(JsonValue::as_str)
+    {
         return Ok(text.to_string());
     }
     if let Some(text) = resp
@@ -378,15 +380,14 @@ impl Word for LlmAskWord {
             return Ok(());
         }
 
-        let answer = self
-            .backend
-            .complete(&data_json, prompt)
-            .map_err(|msg| ForthicError::InvalidOperation {
+        let answer = self.backend.complete(&data_json, prompt).map_err(|msg| {
+            ForthicError::InvalidOperation {
                 forthic: String::new(),
                 message: format!("llm.ASK failed: {msg}"),
                 location: None,
                 cause: None,
-            })?;
+            }
+        })?;
 
         ctx.record_trace_detail(format!(
             "llm.ASK completed ({} input bytes -> {} output bytes)",

@@ -444,9 +444,7 @@ impl ExecContext {
             if next_step > max_steps {
                 return Err(ForthicError::ExecutionLimitExceeded {
                     forthic: String::new(),
-                    message: format!(
-                        "Step limit exceeded ({max_steps}) before word '{word_name}'"
-                    ),
+                    message: format!("Step limit exceeded ({max_steps}) before word '{word_name}'"),
                     location: None,
                     cause: None,
                 });

@@ -100,7 +100,10 @@ fn test_find_short_circuits() {
 #[test]
 fn test_polymorphic_count() {
     assert_eq!(run("[ 1 5 2 6 ] COUNT"), ForthicValue::Int(4));
-    assert_eq!(run("[ 1 5 2 6 ] ( 3 > ) FILTER COUNT"), ForthicValue::Int(2));
+    assert_eq!(
+        run("[ 1 5 2 6 ] ( 3 > ) FILTER COUNT"),
+        ForthicValue::Int(2)
+    );
     assert_eq!(run("{ .a 1 .b 2 } COUNT"), ForthicValue::Int(2));
     assert_eq!(run("'hello 🦀' COUNT"), ForthicValue::Int(7));
     assert_eq!(run("NULL COUNT"), ForthicValue::Int(0));
@@ -151,10 +154,6 @@ fn test_sort_non_array_passes_through() {
     assert_eq!(run("NULL SORT"), ForthicValue::Null);
 }
 
-
-
-
-
 // ===== Grouping =====
 
 #[test]
@@ -181,17 +180,4 @@ fn test_group_by_field_with_multi_membership() {
     }
 }
 
-
-
-
-
-
-
 // ===== ZIP-WITH / TIMES-RUN / MAP-AT =====
-
-
-
-
-
-
-

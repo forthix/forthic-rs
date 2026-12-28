@@ -107,7 +107,6 @@ fn test_skip_on_record() {
     assert_eq!(record_keys(&unchanged), vec!["z", "a", "m"]);
 }
 
-
 // ===== SLICE on records + span guard =====
 
 #[test]
@@ -153,7 +152,6 @@ fn test_delete_preserves_order_of_remaining_entries() {
 }
 
 // ===== UNPACK on records =====
-
 
 // ===== DIFFERENCE / INTERSECTION =====
 
@@ -219,7 +217,10 @@ fn test_to_str_matches_js_semantics() {
 fn test_to_str_renders_records_as_json() {
     // Coordinated contract change (both repos): insertion-ordered JSON
     // instead of "[object Object]"
-    assert_eq!(run(&format!("{ZAM} TO-STRING")), s(r#"{"z":1,"a":2,"m":3}"#));
+    assert_eq!(
+        run(&format!("{ZAM} TO-STRING")),
+        s(r#"{"z":1,"a":2,"m":3}"#)
+    );
     // Record elements inside arrays render as JSON within the comma-join
     assert_eq!(
         run("[ [ [ 'a' 1 ] ] FROM-ENTRIES [ [ 'b' 2 ] ] FROM-ENTRIES ] TO-STRING"),

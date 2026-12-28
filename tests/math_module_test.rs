@@ -102,10 +102,7 @@ fn test_plus_string_errors_with_join_hint() {
             ForthicValue::String("a".to_string()),
             ForthicValue::String("b".to_string()),
         ),
-        (
-            ForthicValue::Int(1),
-            ForthicValue::String("b".to_string()),
-        ),
+        (ForthicValue::Int(1), ForthicValue::String("b".to_string())),
     ] {
         let mut ctx = MockContext::new();
         ctx.stack.push(a);
@@ -113,7 +110,9 @@ fn test_plus_string_errors_with_join_hint() {
         let err = word.execute(&mut ctx).unwrap_err();
         let msg = err.to_string();
         assert!(
-            msg.contains("'+' is math-only; for string concatenation use [s1 s2] \"\" JOIN or INTERPOLATE."),
+            msg.contains(
+                "'+' is math-only; for string concatenation use [s1 s2] \"\" JOIN or INTERPOLATE."
+            ),
             "got: {msg}"
         );
     }
@@ -188,7 +187,6 @@ fn test_divide_by_zero() {
 
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Null));
 }
-
 
 // Aggregate Tests
 
@@ -269,7 +267,6 @@ fn test_min_two_values() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(3)));
 }
 
-
 // Conversion Tests
 
 #[test]
@@ -345,5 +342,3 @@ fn test_abs_negative() {
 
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(5)));
 }
-
-

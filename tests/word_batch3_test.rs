@@ -58,8 +58,14 @@ fn test_get_string_paths() {
 
 #[test]
 fn test_get_misses_are_null() {
-    assert_eq!(run("[ [ 'a' 1 ] ] FROM-ENTRIES 'zzz' GET"), ForthicValue::Null);
-    assert_eq!(run("[ [ 'a' 1 ] ] FROM-ENTRIES 'a.b.c' GET"), ForthicValue::Null);
+    assert_eq!(
+        run("[ [ 'a' 1 ] ] FROM-ENTRIES 'zzz' GET"),
+        ForthicValue::Null
+    );
+    assert_eq!(
+        run("[ [ 'a' 1 ] ] FROM-ENTRIES 'a.b.c' GET"),
+        ForthicValue::Null
+    );
     assert_eq!(run("[ 1 ] '[9]' GET"), ForthicValue::Null);
     assert_eq!(run("NULL 'a' GET"), ForthicValue::Null);
 }
@@ -194,7 +200,8 @@ fn test_del() {
 
 #[test]
 fn test_merge_shallow_rec2_wins() {
-    let result = run("[ [ 'a' 1 ] [ 'b' 2 ] ] FROM-ENTRIES [ [ 'b' 20 ] [ 'c' 3 ] ] FROM-ENTRIES MERGE");
+    let result =
+        run("[ [ 'a' 1 ] [ 'b' 2 ] ] FROM-ENTRIES [ [ 'b' 20 ] [ 'c' 3 ] ] FROM-ENTRIES MERGE");
     assert_eq!(
         record_keys(&result),
         vec!["a", "b", "c"],

@@ -88,8 +88,6 @@ fn test_now() {
 
 // Conversion To Tests
 
-
-
 #[test]
 fn test_to_date_from_string() {
     let module = DateTimeModule::new();
@@ -123,15 +121,9 @@ fn test_to_datetime_from_timestamp() {
     assert!(matches!(result, ForthicValue::DateTime(_)));
 }
 
-
 // Conversion From Tests
 
-
-
-
 // Timestamp Tests
-
-
 
 // Date Math Tests
 
@@ -214,5 +206,3 @@ fn test_days_between_negative() {
 }
 
 // Round-trip Tests
-
-

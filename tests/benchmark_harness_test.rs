@@ -129,7 +129,12 @@ fn test_with_agent_auto_skips_when_unconfigured_and_runs_with_agent_cmd() {
             .unwrap();
     assert_eq!(run_json["v1"]["agent_loop"]["passed"], true);
     assert_eq!(run_json["v1"]["agent_loop"]["turns"], 3);
-    assert!(run_json["v1"]["agent_loop"]["plumbing_tokens"].as_u64().unwrap() > 0);
+    assert!(
+        run_json["v1"]["agent_loop"]["plumbing_tokens"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     assert_eq!(run_json["v3"]["agent_loop"]["passed"], true);
     assert_eq!(run_json["v3"]["agent_loop"]["turns"], 3);
     let _ = fs::remove_dir_all(&out_run);

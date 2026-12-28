@@ -497,9 +497,9 @@ impl Word for DefinitionWord {
     }
 
     fn capabilities(&self) -> CapabilitySet {
-        self.words
-            .iter()
-            .fold(CapabilitySet::empty(), |acc, w| acc.union(&w.capabilities()))
+        self.words.iter().fold(CapabilitySet::empty(), |acc, w| {
+            acc.union(&w.capabilities())
+        })
     }
 
     fn properties(&self) -> WordProperties {

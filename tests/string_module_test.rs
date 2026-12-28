@@ -91,8 +91,6 @@ fn test_to_str_bool() {
     );
 }
 
-
-
 // Transform Tests
 
 #[test]
@@ -143,7 +141,6 @@ fn test_strip() {
     );
 }
 
-
 // Split/Join Tests
 
 #[test]
@@ -187,8 +184,6 @@ fn test_join() {
     );
 }
 
-
-
 // Pattern Tests
 
 #[test]
@@ -226,8 +221,5 @@ fn test_join_and_concat_guiding_errors() {
     // #66: JOIN on nested array hints FLATTEN JOIN
     let mut interp2 = Interpreter::standard("UTC");
     let err2 = interp2.run("[ [ 'a' ] ] ',' JOIN").unwrap_err();
-    assert!(
-        err2.to_string().contains("FLATTEN JOIN"),
-        "got: {err2}"
-    );
+    assert!(err2.to_string().contains("FLATTEN JOIN"), "got: {err2}");
 }

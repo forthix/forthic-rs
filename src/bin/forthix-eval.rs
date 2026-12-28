@@ -315,7 +315,10 @@ fn setup_eval_workspace() -> (PathBuf, PathBuf, PathBuf) {
 fn build_eval_interpreter(repo: &Path, fixture: &Path) -> Interpreter {
     let mut interp = Interpreter::standard("UTC");
     let _ = interp.register_host_module(git_module(GitHostConfig::new(repo)), "git");
-    let _ = interp.register_host_module(github_module(GithubHostConfig::from_fixture(fixture)), "github");
+    let _ = interp.register_host_module(
+        github_module(GithubHostConfig::from_fixture(fixture)),
+        "github",
+    );
     let _ = interp.register_host_module(fs_module(FsHostConfig::new(repo)), "fs");
     let _ = interp.register_host_module(llm_module(LlmHostConfig::mock()), "llm");
     interp
@@ -406,7 +409,13 @@ fn strip_code_fences(raw: &str) -> String {
         .join("\n")
 }
 
-fn grade_candidate(task: &EvalTask, code: &str, repo: &Path, fixture: &Path, policy: &Policy) -> GradeOutcome {
+fn grade_candidate(
+    task: &EvalTask,
+    code: &str,
+    repo: &Path,
+    fixture: &Path,
+    policy: &Policy,
+) -> GradeOutcome {
     let clean_code = strip_code_fences(code);
     let _ = fs::remove_file(repo.join("reports/release-brief.md"));
 
@@ -508,7 +517,9 @@ fn call_live_model(args: &Args, system_prompt: &str, user_prompt: &str) -> Resul
         .api_url
         .clone()
         .or_else(|| std::env::var("FORTHIX_LLM_URL").ok())
-        .ok_or_else(|| "Set --api-url (or FORTHIX_LLM_URL) or pass --cmd for --live mode".to_string())?;
+        .ok_or_else(|| {
+            "Set --api-url (or FORTHIX_LLM_URL) or pass --cmd for --live mode".to_string()
+        })?;
     let api_key = args
         .api_key
         .clone()
@@ -615,8 +626,8 @@ fn main() -> ExitCode {
                     g1.category,
                     g1.diagnostic.as_deref().unwrap_or("unknown error")
                 );
-                let cand2 = call_live_model(&args, &system_prompt, &feedback_prompt)
-                    .unwrap_or_default();
+                let cand2 =
+                    call_live_model(&args, &system_prompt, &feedback_prompt).unwrap_or_default();
                 let g2 = grade_candidate(task, &cand2, &repo, &fixture, &policy);
                 (g1, Some(g2))
             }

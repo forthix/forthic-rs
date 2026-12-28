@@ -34,7 +34,10 @@ fn test_to_json_pretty_option() {
     let pretty = run(r#"{ .a 1 .b 2 } { .pretty TRUE } ~> TO-JSON"#);
     assert_eq!(compact, ForthicValue::String(r#"{"a":1,"b":2}"#.into()));
     let pretty_s = pretty.as_string().unwrap();
-    assert!(pretty_s.contains('\n'), "expected indented JSON: {pretty_s}");
+    assert!(
+        pretty_s.contains('\n'),
+        "expected indented JSON: {pretty_s}"
+    );
     assert!(pretty_s.contains("\"a\": 1"));
 }
 
@@ -132,9 +135,8 @@ fn test_unique_by_field_or_block() {
             ForthicValue::String("ok".into()),
         ])
     );
-    let by_block = run(
-        r#"[ { .id 1 .v "first" } { .id 1 .v "dup" } ] { .by ( "id" GET ) } ~> UNIQUE COUNT"#,
-    );
+    let by_block =
+        run(r#"[ { .id 1 .v "first" } { .id 1 .v "dup" } ] { .by ( "id" GET ) } ~> UNIQUE COUNT"#);
     assert_eq!(by_block, ForthicValue::Int(1));
 }
 
@@ -180,7 +182,10 @@ fn test_polymorphic_contains_q_arrays_records_strings() {
     assert_eq!(run("[ 1 2 3 ] 2 CONTAINS?"), ForthicValue::Bool(true));
     assert_eq!(run("[ 1 2 3 ] 9 CONTAINS?"), ForthicValue::Bool(false));
     // Record key presence (even when value is NULL)
-    assert_eq!(run(r#"{ .a NULL } "a" CONTAINS?"#), ForthicValue::Bool(true));
+    assert_eq!(
+        run(r#"{ .a NULL } "a" CONTAINS?"#),
+        ForthicValue::Bool(true)
+    );
     assert_eq!(run(r#"{ .a 1 } "z" CONTAINS?"#), ForthicValue::Bool(false));
     // String substring match
     assert_eq!(
@@ -199,12 +204,21 @@ fn test_type_of_canonical_names_and_pass3_hints() {
     assert_eq!(run("TRUE TYPE-OF"), ForthicValue::String("bool".into()));
     assert_eq!(run("42 TYPE-OF"), ForthicValue::String("number".into()));
     assert_eq!(run("3.14 TYPE-OF"), ForthicValue::String("number".into()));
-    assert_eq!(run(r#""hi" TYPE-OF"#), ForthicValue::String("string".into()));
+    assert_eq!(
+        run(r#""hi" TYPE-OF"#),
+        ForthicValue::String("string".into())
+    );
     assert_eq!(run("[ 1 2 ] TYPE-OF"), ForthicValue::String("array".into()));
-    assert_eq!(run("{ .a 1 } TYPE-OF"), ForthicValue::String("record".into()));
+    assert_eq!(
+        run("{ .a 1 } TYPE-OF"),
+        ForthicValue::String("record".into())
+    );
     assert_eq!(run("TODAY TYPE-OF"), ForthicValue::String("date".into()));
     assert_eq!(run("NOW TYPE-OF"), ForthicValue::String("datetime".into()));
-    assert_eq!(run("14 DAYS TYPE-OF"), ForthicValue::String("duration".into()));
+    assert_eq!(
+        run("14 DAYS TYPE-OF"),
+        ForthicValue::String("duration".into())
+    );
     assert_eq!(run("( 1 + ) TYPE-OF"), ForthicValue::String("block".into()));
 
     let interp = Interpreter::standard("UTC");

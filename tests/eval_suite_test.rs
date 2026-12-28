@@ -18,10 +18,8 @@ fn test_eval_suite_reference_passes_10_of_10() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let out_dir = std::env::temp_dir().join(format!(
-        "forthix-eval-ref-{}-{nonce}",
-        std::process::id()
-    ));
+    let out_dir =
+        std::env::temp_dir().join(format!("forthix-eval-ref-{}-{nonce}", std::process::id()));
 
     let out = Command::new(eval_bin())
         .args(["--reference", "--out-dir", out_dir.to_str().unwrap()])
@@ -52,10 +50,8 @@ fn test_eval_suite_live_pass2_hint_recovery_loop() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let out_dir = std::env::temp_dir().join(format!(
-        "forthix-eval-live-{}-{nonce}",
-        std::process::id()
-    ));
+    let out_dir =
+        std::env::temp_dir().join(format!("forthix-eval-live-{}-{nonce}", std::process::id()));
 
     // Deterministic mock model:
     // - On Attempt 1 for any task, intentionally emits legacy `LENGTH` (triggers CompileError + hint `use polymorphic 'COUNT'`).

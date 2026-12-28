@@ -52,8 +52,6 @@ fn test_classic_identity_is_gone() {
 
 // ===== CONCAT (single contract) =====
 
-
-
 // ===== RANGE =====
 
 #[test]

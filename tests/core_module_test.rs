@@ -130,14 +130,12 @@ fn test_store_and_load() {
     // Store value
     let store_word = module.module().find_word("STORE").unwrap();
     ctx.stack.push(ForthicValue::Int(42));
-    ctx.stack
-        .push(ForthicValue::DotSymbol("count".to_string()));
+    ctx.stack.push(ForthicValue::DotSymbol("count".to_string()));
     store_word.execute(&mut ctx).unwrap();
 
     // Load value
     let load_word = module.module().find_word("LOAD").unwrap();
-    ctx.stack
-        .push(ForthicValue::DotSymbol("count".to_string()));
+    ctx.stack.push(ForthicValue::DotSymbol("count".to_string()));
     load_word.execute(&mut ctx).unwrap();
 
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Int(42)));
@@ -159,7 +157,6 @@ fn test_invalid_variable_name() {
 
 // Control Flow Tests
 
-
 #[test]
 fn test_null() {
     let module = CoreModule::new();
@@ -170,8 +167,6 @@ fn test_null() {
 
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Null));
 }
-
-
 
 #[test]
 fn test_default_with_null() {
@@ -317,7 +312,10 @@ fn test_fail_raises_catchable_error_and_legacy_error_hints() {
 
     // Compile-time hints for cross-language operators =, &&, ||
     for (word, expected) in [
-        ("=", "use '==' for equality or 'val .name STORE' for assignment"),
+        (
+            "=",
+            "use '==' for equality or 'val .name STORE' for assignment",
+        ),
         ("&&", "use 'AND'"),
         ("||", "use 'OR'"),
     ] {

@@ -56,7 +56,6 @@ fn datetime_parts(value: &ForthicValue) -> (i32, u32, u32, u32, u32, String) {
 
 // ===== TO-DATETIME / TIMESTAMP>DATETIME: interpreter timezone =====
 
-
 #[test]
 fn test_to_datetime_input_breadth() {
     // Epoch 0 is a value, not a miss (ts #29)
@@ -109,7 +108,6 @@ fn test_to_datetime_zoned_strings_are_instants() {
     assert_eq!(tz, "Asia/Tokyo");
 }
 
-
 // ===== OR / AND: strictly two operands =====
 
 #[test]
@@ -124,10 +122,6 @@ fn test_or_and_reject_arrays_toward_any_all() {
 }
 
 // ===== MEAN: polymorphic dispatch =====
-
-
-
-
 
 // ===== LOAD : read-only fetch, unknown variable errors =====
 

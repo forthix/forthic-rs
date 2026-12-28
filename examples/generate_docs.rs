@@ -52,9 +52,9 @@ fn main() {
                 seen.insert(name.to_string()),
                 "Duplicate word '{name}' in CORE_WORD_GROUPS"
             );
-            let word = word_map
-                .get(name)
-                .unwrap_or_else(|| panic!("Word '{name}' in CORE_WORD_GROUPS not found in standard modules"));
+            let word = word_map.get(name).unwrap_or_else(|| {
+                panic!("Word '{name}' in CORE_WORD_GROUPS not found in standard modules")
+            });
             if let Some(doc) = word.doc() {
                 let badges = format_trait_badges(word.as_ref());
                 let badge_str = if badges.is_empty() {

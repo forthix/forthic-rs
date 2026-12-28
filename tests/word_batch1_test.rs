@@ -49,7 +49,6 @@ fn test_when_runs_block_only_on_truthy() {
 
 // ===== Predicates =====
 
-
 #[test]
 fn test_empty_q() {
     assert_eq!(run("NULL EMPTY?"), b(true));
@@ -60,8 +59,6 @@ fn test_empty_q() {
     assert_eq!(run("[ 1 ] EMPTY?"), b(false));
     assert_eq!(run("0 EMPTY?"), b(false));
 }
-
-
 
 // ===== CONTAINS? / ANY? / ALL? =====
 
@@ -114,4 +111,3 @@ fn test_bool_empty_array_is_truthy_and_nan_is_falsy() {
 }
 
 // ===== PEEK! / STACK! =====
-

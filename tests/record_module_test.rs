@@ -62,7 +62,6 @@ impl InterpreterContext for MockContext {
 
 // Core Tests
 
-
 #[test]
 fn test_get() {
     let module = RecordModule::new();
@@ -145,7 +144,6 @@ fn test_relabel_is_cut() {
     let module = RecordModule::new();
     assert!(module.module().find_word("RELABEL").is_none());
 }
-
 
 #[test]
 fn test_classic_rec_defaults_is_gone() {

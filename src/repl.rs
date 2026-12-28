@@ -130,10 +130,22 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/vocab", "Print policy-masked vocabulary V⁻¹(P)"),
     ("/doc", "Show docs for <WORD> or </cmd>"),
     ("/try", "Open a nestable dry-run branch (optional [expr])"),
-    ("/commit", "Merge nested /try branch or replay for real at depth 1"),
-    ("/discard", "Discard active /try branch and restore saved stack"),
-    ("/redo", "Undo last turn and run variant [expr] (Tab completes last line)"),
-    ("/save", "Verify & save composed lines as <NAME> [intent...]"),
+    (
+        "/commit",
+        "Merge nested /try branch or replay for real at depth 1",
+    ),
+    (
+        "/discard",
+        "Discard active /try branch and restore saved stack",
+    ),
+    (
+        "/redo",
+        "Undo last turn and run variant [expr] (Tab completes last line)",
+    ),
+    (
+        "/save",
+        "Verify & save composed lines as <NAME> [intent...]",
+    ),
     ("/undo", "Restore previous turn's stack and drop last line"),
     ("/clear", "Clear stack and recorded pipeline lines"),
     ("/help", "Show REPL commands and tips"),
@@ -233,11 +245,7 @@ fn word_to_info(word: &dyn Word) -> ReplWordInfo {
     } else {
         (raw_desc.trim().trim_end_matches('.').to_string(), None)
     };
-    let capabilities: Vec<String> = word
-        .capabilities()
-        .iter()
-        .map(format_capability)
-        .collect();
+    let capabilities: Vec<String> = word.capabilities().iter().map(format_capability).collect();
     let badges = format_trait_badges(word);
     let examples = word.lifting().examples;
 
@@ -408,10 +416,7 @@ impl ReplHelper {
             }
         }
 
-        let start = slice
-            .rfind(char::is_whitespace)
-            .map(|i| i + 1)
-            .unwrap_or(0);
+        let start = slice.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
         let token = &slice[start..];
         (start, self.complete_token(token))
     }

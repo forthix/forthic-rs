@@ -81,8 +81,7 @@ impl Policy {
         tag_a: impl Into<String>,
         tag_b: impl Into<String>,
     ) -> Self {
-        self.forbidden_tag_pairs
-            .push((tag_a.into(), tag_b.into()));
+        self.forbidden_tag_pairs.push((tag_a.into(), tag_b.into()));
         self
     }
 
@@ -183,18 +182,14 @@ impl Policy {
             }),
             Capability::ProcessExec(req_cmd) => {
                 self.capabilities.iter().any(|allowed| match allowed {
-                    Capability::ProcessExec(allow_cmd) => {
-                        allow_cmd == "*" || allow_cmd == req_cmd
-                    }
+                    Capability::ProcessExec(allow_cmd) => allow_cmd == "*" || allow_cmd == req_cmd,
                     _ => false,
                 })
             }
-            Capability::Custom(req_name) => {
-                self.capabilities.iter().any(|allowed| match allowed {
-                    Capability::Custom(allow_name) => allow_name == "*" || allow_name == req_name,
-                    _ => false,
-                })
-            }
+            Capability::Custom(req_name) => self.capabilities.iter().any(|allowed| match allowed {
+                Capability::Custom(allow_name) => allow_name == "*" || allow_name == req_name,
+                _ => false,
+            }),
             Capability::LlmAsk | Capability::Stdout | Capability::Meta => {
                 self.capabilities.contains(cap)
             }
@@ -528,17 +523,13 @@ impl VerifyViolation {
                 expected,
                 available,
                 ..
-            } => format!(
-                "stack underflow at '{word}' (needs {expected}, has {available})"
-            ),
+            } => format!("stack underflow at '{word}' (needs {expected}, has {available})"),
             VerifyViolation::StackTypeMismatch {
                 word,
                 expected,
                 found,
                 ..
-            } => format!(
-                "type mismatch at '{word}' (expected {expected:?}, found {found:?})"
-            ),
+            } => format!("type mismatch at '{word}' (expected {expected:?}, found {found:?})"),
         }
     }
 
@@ -704,8 +695,7 @@ pub fn verify_with_initial_stack(
         if all_tags.contains("secret:read") {
             violations.push(VerifyViolation::LethalTrifecta {
                 reason: "`untrusted:input` combined with `secret:read`".to_string(),
-                hint: "Do not read secrets in a pipeline that ingests untrusted input."
-                    .to_string(),
+                hint: "Do not read secrets in a pipeline that ingests untrusted input.".to_string(),
             });
         }
         if all_tags.contains("net:egress") {
@@ -926,7 +916,9 @@ fn check_stack_effects(
                                 && *expected_ty == StackType::Record
                                 && *found_ty == StackType::List
                             {
-                                hint.push_str(" For joining strings use JOIN; GLUE merges two records.");
+                                hint.push_str(
+                                    " For joining strings use JOIN; GLUE merges two records.",
+                                );
                             }
                             violations.push(VerifyViolation::StackTypeMismatch {
                                 word: name.to_string(),

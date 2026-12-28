@@ -46,24 +46,13 @@ fn time(h: u32, m: u32) -> ForthicValue {
 
 // ===== PRODUCT =====
 
-
-
 // ===== SQRT =====
-
 
 // ===== CLAMP =====
 
-
-
 // ===== FORMAT-FIXED =====
 
-
-
-
 // ===== AM / PM =====
-
-
-
 
 // ===== DAYS-BETWEEN (replaces classic SUBTRACT-DATES) =====
 
@@ -147,7 +136,10 @@ fn test_to_date_takes_written_date_for_no_zone_and_offset_strings() {
     assert_eq!(run("'2024-01-15T23:30:00' TO-DATE"), date(2024, 1, 15));
     // Explicit numeric offset: date AS WRITTEN, offset ignored (ts
     // PlainDate.from)
-    assert_eq!(run("'2024-01-15T23:30:00+09:00' TO-DATE"), date(2024, 1, 15));
+    assert_eq!(
+        run("'2024-01-15T23:30:00+09:00' TO-DATE"),
+        date(2024, 1, 15)
+    );
     // Whitespace trims
     assert_eq!(run("'  2024-01-15  ' TO-DATE"), date(2024, 1, 15));
 }

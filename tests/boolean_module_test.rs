@@ -186,7 +186,6 @@ fn test_not() {
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Bool(false)));
 }
 
-
 // Membership Tests
 
 #[test]

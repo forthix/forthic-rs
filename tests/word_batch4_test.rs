@@ -40,8 +40,6 @@ fn b(v: bool) -> ForthicValue {
 
 // ===== SUBSTR / SPLICE =====
 
-
-
 // ===== STARTS-WITH? / ENDS-WITH? / TRIM-PREFIX / TRIM-SUFFIX =====
 
 #[test]
@@ -53,7 +51,6 @@ fn test_starts_and_ends_with() {
     assert_eq!(run("NULL 'x' STARTS-WITH?"), b(false));
     assert_eq!(run("'x' NULL ENDS-WITH?"), b(false));
 }
-
 
 // ===== Regex words =====
 
@@ -82,8 +79,6 @@ fn test_re_match_returns_groups_array() {
     assert_eq!(run(r"NULL 'a' RE-MATCH"), ForthicValue::Null);
 }
 
-
-
 #[test]
 fn test_invalid_regex_is_a_clean_error() {
     // ts throws a raw SyntaxError; rs wraps it as InvalidOperation
@@ -92,8 +87,6 @@ fn test_invalid_regex_is_a_clean_error() {
 }
 
 // ===== LINES / UNLINES =====
-
-
 
 // GREP / GREP-V / SED / CUT are cut in v1.0 (use FILTER, RE-MATCH?, RE-REPLACE, SPLIT).
 

@@ -29,15 +29,12 @@ fn index_by_builds_unique_fiber_and_errors_on_collision() {
     assert_eq!(record_keys(&res), vec!["u1", "u2"]);
 
     // Works with a ( ... ) block too
-    let res_block = run(
-        r#"[ { .id "u1" .name "Alice" } { .id "u2" .name "Bob" } ] ( "id" GET ) INDEX-BY"#,
-    );
+    let res_block =
+        run(r#"[ { .id "u1" .name "Alice" } { .id "u2" .name "Bob" } ] ( "id" GET ) INDEX-BY"#);
     assert_eq!(res_block, res);
 
     // Duplicate key collision errors loudly (Deck 25.15)
-    let err = run_err(
-        r#"[ { .id "u1" .name "Alice" } { .id "u1" .name "Clone" } ] "id" INDEX-BY"#,
-    );
+    let err = run_err(r#"[ { .id "u1" .name "Alice" } { .id "u1" .name "Clone" } ] "id" INDEX-BY"#);
     assert!(
         err.contains("INDEX-BY collision") && err.contains("u1"),
         "got: {err}"
@@ -91,7 +88,9 @@ fn merge_by_pushout_preserves_union_of_keys() {
 
     let mut interp = Interpreter::standard("UTC");
     interp.stack_push(merged);
-    interp.run("DUP 'docs.left' GET COUNT SWAP 'docs.right' GET COUNT").unwrap();
+    interp
+        .run("DUP 'docs.left' GET COUNT SWAP 'docs.right' GET COUNT")
+        .unwrap();
     let right_count = interp.stack_pop().unwrap();
     let left_count = interp.stack_pop().unwrap();
     assert_eq!(left_count, ForthicValue::Int(0));
@@ -116,16 +115,28 @@ fn glue_strict_sheaf_merge_accepts_agreement_and_rejects_conflict() {
 fn deck25_words_declare_accurate_lossy_and_dropped_state_metadata() {
     let interp = Interpreter::standard("UTC");
 
-    let join_props = interp.cur_module().find_word("JOIN-BY").unwrap().properties();
+    let join_props = interp
+        .cur_module()
+        .find_word("JOIN-BY")
+        .unwrap()
+        .properties();
     assert!(join_props.pure);
     assert!(join_props.lossy);
     assert!(join_props.dropped_state.is_some());
 
-    let merge_props = interp.cur_module().find_word("MERGE-BY").unwrap().properties();
+    let merge_props = interp
+        .cur_module()
+        .find_word("MERGE-BY")
+        .unwrap()
+        .properties();
     assert!(merge_props.pure);
     assert!(!merge_props.lossy);
 
-    let index_props = interp.cur_module().find_word("INDEX-BY").unwrap().properties();
+    let index_props = interp
+        .cur_module()
+        .find_word("INDEX-BY")
+        .unwrap()
+        .properties();
     assert!(index_props.pure);
     assert!(!index_props.lossy);
 

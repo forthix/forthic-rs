@@ -455,4 +455,3 @@ fn test_range_reversed_is_empty() {
     word.execute(&mut ctx).unwrap();
     assert_eq!(ctx.stack.pop(), Some(ForthicValue::Array(vec![])));
 }
-

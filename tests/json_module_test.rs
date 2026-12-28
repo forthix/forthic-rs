@@ -316,8 +316,6 @@ fn test_from_json_invalid() {
 
 // Formatting Tests
 
-
-
 // Round-trip Tests
 
 #[test]

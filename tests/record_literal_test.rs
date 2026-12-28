@@ -40,11 +40,11 @@ fn record_literal_empty_and_dot_symbol_value() {
 
     // A dot-symbol in value position unwraps to a regular string (forthic-ts #50)
     let mut expected = IndexMap::new();
-    expected.insert("flag".to_string(), ForthicValue::String("other".to_string()));
-    assert_eq!(
-        run_pop("{ .flag .other }"),
-        ForthicValue::Record(expected)
+    expected.insert(
+        "flag".to_string(),
+        ForthicValue::String("other".to_string()),
     );
+    assert_eq!(run_pop("{ .flag .other }"), ForthicValue::Record(expected));
 }
 
 #[test]

@@ -219,7 +219,11 @@ fn derive_commit_label(subject: &str, files: &[String]) -> String {
                 }
             }
         }
-        if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if !prefix.is_empty()
+            && prefix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return prefix.to_ascii_lowercase();
         }
     }

@@ -46,9 +46,9 @@ impl CompiledBlock {
 
     /// Functorial capability union of all words inside this block.
     pub fn capabilities(&self) -> CapabilitySet {
-        self.words
-            .iter()
-            .fold(CapabilitySet::empty(), |acc, w| acc.union(&w.capabilities()))
+        self.words.iter().fold(CapabilitySet::empty(), |acc, w| {
+            acc.union(&w.capabilities())
+        })
     }
 
     /// Functorial property composition of all words inside this block.

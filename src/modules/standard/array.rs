@@ -1254,7 +1254,8 @@ impl ArrayModule {
             ForthicValue::Block(block) => {
                 for (key, item) in Self::keyed_items(container) {
                     let pushed_key = with_key.then_some(key);
-                    let group_key_val = Self::run_on_item(context, pushed_key, item.clone(), block)?;
+                    let group_key_val =
+                        Self::run_on_item(context, pushed_key, item.clone(), block)?;
                     let group_key = Self::value_to_key_string(&group_key_val)?;
                     groups.entry(group_key).or_default().push(item);
                 }

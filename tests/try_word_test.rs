@@ -68,7 +68,10 @@ fn test_law_unwrap_reraises_with_message_and_type() {
     // Runtime error inside a compiled block (e.g. stack underflow on +)
     let err = interp.run("( + ) TRY UNWRAP").unwrap_err();
     let message = err.to_string();
-    assert!(message.contains("StackUnderflow"), "type preserved: {message}");
+    assert!(
+        message.contains("StackUnderflow"),
+        "type preserved: {message}"
+    );
 }
 
 #[test]
@@ -113,18 +116,21 @@ fn test_ok_and_error_discriminate() {
     assert_eq!(run("( + ) TRY ERROR?"), ForthicValue::Bool(true));
 }
 
-
-
 #[test]
 fn test_unwrap_is_structural() {
     // Hand-built ok records participate (records are records)
-    assert_eq!(run("[ [ 'ok' 7 ] ] FROM-ENTRIES UNWRAP"), ForthicValue::Int(7));
+    assert_eq!(
+        run("[ [ 'ok' 7 ] ] FROM-ENTRIES UNWRAP"),
+        ForthicValue::Int(7)
+    );
 }
 
 #[test]
 fn test_unwrap_rejects_non_outcomes() {
     let mut interp = Interpreter::standard("UTC");
-    let err = interp.run("[ [ 'other' 1 ] ] FROM-ENTRIES UNWRAP").unwrap_err();
+    let err = interp
+        .run("[ [ 'other' 1 ] ] FROM-ENTRIES UNWRAP")
+        .unwrap_err();
     assert!(err.to_string().contains("outcome record"), "got: {err}");
 }
 

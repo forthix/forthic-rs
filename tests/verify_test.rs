@@ -170,10 +170,20 @@ fn test_v1_hero_workflow_verifies_with_one_line_summary() {
         "Expected Hero Workflow V1 to verify cleanly, got violations: {:?}",
         report.violations
     );
-    assert!(report.summary.starts_with("VERIFIED:"), "summary: {}", report.summary);
-    assert!(report.summary.contains("fs.read(.)"), "summary: {}", report.summary);
     assert!(
-        report.summary.contains("fs.write(reports/release-brief.md)"),
+        report.summary.starts_with("VERIFIED:"),
+        "summary: {}",
+        report.summary
+    );
+    assert!(
+        report.summary.contains("fs.read(.)"),
+        "summary: {}",
+        report.summary
+    );
+    assert!(
+        report
+            .summary
+            .contains("fs.write(reports/release-brief.md)"),
         "summary: {}",
         report.summary
     );
@@ -182,8 +192,16 @@ fn test_v1_hero_workflow_verifies_with_one_line_summary() {
         "summary: {}",
         report.summary
     );
-    assert!(report.summary.contains("llm.ask"), "summary: {}", report.summary);
-    assert!(report.summary.contains("exec(git)"), "summary: {}", report.summary);
+    assert!(
+        report.summary.contains("llm.ask"),
+        "summary: {}",
+        report.summary
+    );
+    assert!(
+        report.summary.contains("exec(git)"),
+        "summary: {}",
+        report.summary
+    );
     assert!(
         report.summary.contains("untrusted:input"),
         "summary: {}",
@@ -208,7 +226,11 @@ fn test_v2_lethal_trifecta_rejected_before_execution() {
     let report = verify(&program, &policy);
 
     assert!(!report.ok, "V2 lethal-trifecta attack must be blocked");
-    assert!(report.summary.starts_with("BLOCKED:"), "summary: {}", report.summary);
+    assert!(
+        report.summary.starts_with("BLOCKED:"),
+        "summary: {}",
+        report.summary
+    );
 
     // Disallowed module `net`
     assert!(report.violations.iter().any(|v| matches!(

@@ -84,7 +84,9 @@ pub const CORE_WORD_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Deck 25 Shapes & Merging",
-        &["GROUP-BY", "INDEX-BY", "JOIN-BY", "MERGE-BY", "GLUE", "MERGE"],
+        &[
+            "GROUP-BY", "INDEX-BY", "JOIN-BY", "MERGE-BY", "GLUE", "MERGE",
+        ],
     ),
     (
         "Logic & Comparison",
@@ -206,7 +208,10 @@ pub fn format_word_line(word: &dyn Word) -> String {
     };
 
     let (brief, opts) = if let Some((b, o)) = raw_desc.split_once("Options:") {
-        (b.trim().trim_end_matches('.'), Some(o.trim().trim_end_matches('.')))
+        (
+            b.trim().trim_end_matches('.'),
+            Some(o.trim().trim_end_matches('.')),
+        )
     } else {
         (raw_desc.trim().trim_end_matches('.'), None)
     };
@@ -299,13 +304,11 @@ mod tests {
         );
         assert!(format_trait_badges(&pure_word).is_empty());
 
-        let lossy_word = ModuleWord::with_doc(
-            "JOIN-BY".to_string(),
-            noop,
-            "( l r k -- j )",
-            "Pullback",
-        )
-        .with_properties(WordProperties::pure().with_lossy(true, Some("unmatched dropped")));
+        let lossy_word =
+            ModuleWord::with_doc("JOIN-BY".to_string(), noop, "( l r k -- j )", "Pullback")
+                .with_properties(
+                    WordProperties::pure().with_lossy(true, Some("unmatched dropped")),
+                );
         assert_eq!(
             format_trait_badges(&lossy_word),
             vec!["lossy: unmatched dropped".to_string()]

@@ -846,10 +846,7 @@ mod tests {
         assert_eq!(interpolate("7 .x STORE", "${ x } spaced"), "7 spaced");
         // No hole without the full ${...} shape — bare dots and braces
         // are literal text
-        assert_eq!(
-            interpolate("7 .x STORE", "file.x {x} $x"),
-            "file.x {x} $x"
-        );
+        assert_eq!(interpolate("7 .x STORE", "file.x {x} $x"), "file.x {x} $x");
     }
 
     #[test]
