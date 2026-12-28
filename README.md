@@ -30,26 +30,47 @@ The core interpreter is deliberately **synchronous** — words execute on the ca
 * **Static capability verification & sandboxing**: compile-before-run (`Interpreter::compile`), `# requires:` headers with mandatory `module.WORD` prefixes, `verify(&program, &policy)` with lethal-trifecta checks, and Linux `Landlock` enforcement (`enforce_capabilities`)
 * **Error handling as data**: `( ... ) TRY` yields `{ .ok value }` or `{ .error { ... } }`; `UNWRAP` (with optional `{ .default val } ~>`)
 
-## `forthix` CLI & MCP server
+## Install `forthix`
 
-Enable the `cli` feature (which includes Linux `Landlock` sandboxing and the local SQLite saved-word store) for the **compose → verify → define / save → publish** workflow:
+`forthix` is a single static binary — 100% offline-first, zero default telemetry, BSD-2-Clause.
 
 ```bash
-# Static pre-flight verification against a TOML policy
-cargo run --features cli --bin forthix -- verify workflow.forthic --policy policy.toml
+# Homebrew (macOS & Linux)
+brew install forthix/tap/forthix
 
-# Dry-run plan preview (0 disk mutations)
-cargo run --features cli --bin forthix -- plan workflow.forthic --policy policy.toml
+# Build from source (0 unsafe blocks)
+cargo install --git https://github.com/forthix/forthic-rs --tag v1.0.0-alpha.1 --features "cli,sandbox" --bin forthix
+```
 
-# Verify -> Linux Landlock -> Execute -> Per-Run Receipt (+ optional saved word/workflow)
-cargo run --features cli --bin forthix -- run workflow.forthic --policy policy.toml \
-  --store .forthix/words.sqlite --intent "Weekly release briefing"
+Prebuilt Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`) tarballs with `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/forthix/forthic-rs/releases).
 
-# Self-contained offline V1–V4 demo
-cargo run --features cli --bin forthix -- demo
+## `forthix` CLI, REPL & MCP server
 
-# Zero-flag drop-in stdio JSON-RPC 2.0 MCP server (exposes forthix_vocab, forthix_verify, forthix_run)
-# Defaults to .forthix/policy.toml (or safe workspace policy) and .forthix/words.sqlite
+Enable the `cli` feature (or install the `forthix` binary above) for the **compose → verify → define / save → publish** workflow with Linux `Landlock` sandboxing and the local SQLite saved-word store:
+
+```bash
+# Self-contained 2-second offline V1–V4 proof (policy check, Landlock block, dry-run)
+forthix demo
+
+# Scaffold a safe default .forthix/policy.toml in the current workspace
+forthix init
+
+# Launch the interactive Landlock-confined REPL (policy-masked Tab completion, /try, /save)
+forthix
+
+# Run inline Forthic (auto-discovers .forthix/policy.toml and .forthix/words.sqlite)
+forthix run "fs.RECENT"
+
+# Save a verified workflow as a reusable named word and replay it in milliseconds
+forthix run --save RECENT-NOTES "fs.RECENT"
+forthix run "RECENT-NOTES"
+
+# Static pre-flight verification or dry-run plan preview (0 disk mutations)
+forthix verify workflow.forthic
+forthix plan workflow.forthic
+
+# Zero-flag drop-in stdio JSON-RPC 2.0 MCP server
+# Exposes forthix_status, forthix_vocab, forthix_verify, and forthix_run
 claude mcp add forthix -- forthix mcp
 ```
 
@@ -57,10 +78,10 @@ claude mcp add forthix -- forthix mcp
 
 ```bash
 # Reproducible offline V1–V4 benchmark harness (Forthic v1.0 vs. Python 3 baseline)
-cargo run --features cli --bin forthix-bench -- --trials 5
+cargo run --features "cli,sandbox" --bin forthix-bench -- --trials 5
 
-# 10-task Forthic v1.0 eval suite (offline reference gate or --live Pass@1 / Pass@2)
-cargo run --features cli --bin forthix-eval -- --reference
+# 10-task Forthic v1.0 eval suite (offline reference gate or --live LLM evaluation)
+cargo run --features "cli,sandbox" --bin forthix-eval -- --reference
 ```
 
 ## Standard library modules
