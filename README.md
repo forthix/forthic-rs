@@ -1,10 +1,55 @@
 # Forthic Rust Runtime (`forthic-rs`) & `forthix` CLI
 
-Canonical reference implementation of **Forthic v1.0** — a stack-based, concatenative dataflow language with static capability verification, Linux `Landlock` sandboxing, and the `forthix` CLI / MCP runner.
+Canonical reference implementation of **Forthic v1.0** and **`forthix`** — a small, verifiable concatenative language, static capability verifier, Linux `Landlock` runner, and MCP server for coding agents.
 
-Full language & architecture specification: [FORTHIC-V1-SPEC.md](./FORTHIC-V1-SPEC.md).
+* **Website:** [forthix.com](https://forthix.com)
+* **Paper:** [Agentic Composition](https://forthix.com/papers/agentic-composition)
+* **Benchmarks:** [forthix.com/benchmarks](https://forthix.com/benchmarks)
+* **Language Spec:** [FORTHIC-V1-SPEC.md](./FORTHIC-V1-SPEC.md) · [docs/WORDS.md](./docs/WORDS.md)
 
-## Quick start
+## Install `forthix`
+
+`forthix` is a single static binary — 100% offline-first, zero default telemetry, 0 `unsafe` blocks, BSD-2-Clause.
+
+```bash
+# Homebrew (macOS & Linux)
+brew install forthix/tap/forthix
+
+# Build from source
+cargo install --git https://github.com/forthix/forthic-rs --tag v1.0.0-alpha.1 --features "cli,sandbox" --bin forthix
+```
+
+Prebuilt Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`) tarballs with `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/forthix/forthic-rs/releases).
+
+## `forthix` CLI, REPL & MCP server
+
+```bash
+# Self-contained 2-second offline proof (policy check, Landlock block, dry-run)
+forthix demo
+
+# Scaffold a safe default .forthix/policy.toml in the current workspace
+forthix init
+
+# Launch the interactive Landlock-confined REPL (policy-masked Tab completion, /try, /save)
+forthix
+
+# Run inline Forthic (auto-discovers .forthix/policy.toml and .forthix/words.sqlite)
+forthix run "fs.RECENT"
+
+# Save a verified workflow as a reusable named word and replay it in milliseconds
+forthix run --save RECENT-NOTES "fs.RECENT"
+forthix run "RECENT-NOTES"
+
+# Static pre-flight verification or dry-run plan preview (0 disk mutations)
+forthix verify workflow.forthic
+forthix plan workflow.forthic
+
+# Zero-flag drop-in stdio JSON-RPC 2.0 MCP server
+# Exposes forthix_status, forthix_vocab, forthix_verify, and forthix_run
+claude mcp add forthix -- forthix mcp
+```
+
+## Rust library quick start
 
 ```rust
 use forthic::prelude::*;
@@ -29,50 +74,6 @@ The core interpreter is deliberately **synchronous** — words execute on the ca
 * **Categorical data shapes**: `FILTER`, `MAP`, `EACH`, `ZIP`, `GROUP-BY`, `INDEX-BY`, `JOIN-BY`, `MERGE-BY`, `GLUE`, `REDUCE`, `FLATTEN`
 * **Static capability verification & sandboxing**: compile-before-run (`Interpreter::compile`), `# requires:` headers with mandatory `module.WORD` prefixes, `verify(&program, &policy)` with lethal-trifecta checks, and Linux `Landlock` enforcement (`enforce_capabilities`)
 * **Error handling as data**: `( ... ) TRY` yields `{ .ok value }` or `{ .error { ... } }`; `UNWRAP` (with optional `{ .default val } ~>`)
-
-## Install `forthix`
-
-`forthix` is a single static binary — 100% offline-first, zero default telemetry, BSD-2-Clause.
-
-```bash
-# Homebrew (macOS & Linux)
-brew install forthix/tap/forthix
-
-# Build from source (0 unsafe blocks)
-cargo install --git https://github.com/forthix/forthic-rs --tag v1.0.0-alpha.1 --features "cli,sandbox" --bin forthix
-```
-
-Prebuilt Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`) tarballs with `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/forthix/forthic-rs/releases).
-
-## `forthix` CLI, REPL & MCP server
-
-Enable the `cli` feature (or install the `forthix` binary above) for the **compose → verify → define / save → publish** workflow with Linux `Landlock` sandboxing and the local SQLite saved-word store:
-
-```bash
-# Self-contained 2-second offline V1–V4 proof (policy check, Landlock block, dry-run)
-forthix demo
-
-# Scaffold a safe default .forthix/policy.toml in the current workspace
-forthix init
-
-# Launch the interactive Landlock-confined REPL (policy-masked Tab completion, /try, /save)
-forthix
-
-# Run inline Forthic (auto-discovers .forthix/policy.toml and .forthix/words.sqlite)
-forthix run "fs.RECENT"
-
-# Save a verified workflow as a reusable named word and replay it in milliseconds
-forthix run --save RECENT-NOTES "fs.RECENT"
-forthix run "RECENT-NOTES"
-
-# Static pre-flight verification or dry-run plan preview (0 disk mutations)
-forthix verify workflow.forthic
-forthix plan workflow.forthic
-
-# Zero-flag drop-in stdio JSON-RPC 2.0 MCP server
-# Exposes forthix_status, forthix_vocab, forthix_verify, and forthix_run
-claude mcp add forthix -- forthix mcp
-```
 
 ## Benchmarks & Eval Suite
 
